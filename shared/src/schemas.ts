@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const languageSchema = z.enum(["en", "hi", "kn"]);
+export const languageSchema = z.enum(["en", "hi", "kn", "mr"]);
 export const categorySchema = z.enum(["pothole", "garbage", "streetlight", "water", "drainage", "road_damage", "other"]);
 export const urgencySchema = z.enum(["low", "medium", "high"]);
 export const complaintDraftSchema = z.object({

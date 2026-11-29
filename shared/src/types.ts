@@ -1,4 +1,4 @@
-export type Language = "en" | "hi" | "kn";
+export type Language = "en" | "hi" | "kn" | "mr";
 export type Category = "pothole" | "garbage" | "streetlight" | "water" | "drainage" | "road_damage" | "other";
 export type Urgency = "low" | "medium" | "high";
 

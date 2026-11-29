@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { complaintDraftSchema, extractComplaint, nextMissingField } from "../src/index.js";
+import { complaintDraftSchema, extractComplaint, languageSchema, nextMissingField } from "../src/index.js";
+
+describe("supported interface languages", () => {
+  it("accepts Marathi alongside the existing languages", () => {
+    expect(["en", "hi", "kn", "mr"].map((language) => languageSchema.safeParse(language).success)).toEqual([true, true, true, true]);
+  });
+});
 
 describe("deterministic multilingual complaint extraction", () => {
   it("extracts category, location, and high urgency from English", () => {
