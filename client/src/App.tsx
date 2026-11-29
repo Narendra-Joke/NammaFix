@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   categoryFromAnswer,
   complaintDraftSchema,
@@ -9,6 +9,44 @@ import {
   type Language,
   type Urgency
 } from "@nammafix/shared";
+import {
+  classifySpeechProblem,
+  getFinalSpeech,
+  getSpeechRecognitionConstructor,
+  recognitionLocale,
+  type SpeechProblem,
+  type SpeechRecognitionLike,
+  type SpeechRecognitionWindow
+} from "./voice/speechRecognition.js";
+import { complaintFlowReducer, initialComplaintFlow } from "./complaintFlow.js";
+
+const voiceCopy: Record<Language, {
+  start: string;
+  stop: string;
+  listening: string;
+  stopped: string;
+  complete: string;
+  unsupported: string;
+  permissionDenied: string;
+  noSpeech: string;
+  serviceError: string;
+  unexpectedEnd: string;
+}> = {
+  en: {
+    start: "Speak your complaint", stop: "Stop listening", listening: "Listening… Speak now.", stopped: "Voice input stopped.", complete: "Speech added to your complaint.", unsupported: "Speech recognition is not available in this browser. You can type your complaint instead.", permissionDenied: "Microphone access was denied. Allow microphone access in your browser or type your complaint.", noSpeech: "No speech was detected. Try again or type your complaint.", serviceError: "Speech recognition failed. Check your connection and try again, or type your complaint.", unexpectedEnd: "Voice recognition ended before speech was captured. Try again or type your complaint."
+  },
+  hi: {
+    start: "अपनी शिकायत बोलें", stop: "सुनना बंद करें", listening: "सुन रहे हैं… अब बोलें।", stopped: "आवाज़ से लिखना बंद हुआ।", complete: "बोली गई बात शिकायत में जोड़ दी गई है।", unsupported: "इस ब्राउज़र में वाक् पहचान उपलब्ध नहीं है। आप शिकायत टाइप कर सकते हैं।", permissionDenied: "माइक्रोफ़ोन की अनुमति नहीं मिली। ब्राउज़र में अनुमति दें या शिकायत टाइप करें।", noSpeech: "कोई आवाज़ नहीं मिली। फिर से बोलें या शिकायत टाइप करें।", serviceError: "वाक् पहचान विफल हुई। कनेक्शन जाँचें और फिर कोशिश करें, या शिकायत टाइप करें।", unexpectedEnd: "आवाज़ पहचानने से पहले प्रक्रिया रुक गई। फिर से कोशिश करें या शिकायत टाइप करें।"
+  },
+  kn: {
+    start: "ನಿಮ್ಮ ದೂರನ್ನು ಮಾತನಾಡಿ", stop: "ಆಲಿಸುವುದನ್ನು ನಿಲ್ಲಿಸಿ", listening: "ಆಲಿಸಲಾಗುತ್ತಿದೆ… ಈಗ ಮಾತನಾಡಿ.", stopped: "ಧ್ವನಿ ಇನ್‌ಪುಟ್ ನಿಲ್ಲಿಸಲಾಗಿದೆ.", complete: "ಮಾತನಾಡಿದ ಪಠ್ಯವನ್ನು ದೂರಿಗೆ ಸೇರಿಸಲಾಗಿದೆ.", unsupported: "ಈ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಮಾತು ಗುರುತಿಸುವಿಕೆ ಲಭ್ಯವಿಲ್ಲ. ನೀವು ದೂರನ್ನು ಟೈಪ್ ಮಾಡಬಹುದು.", permissionDenied: "ಮೈಕ್ರೋಫೋನ್ ಅನುಮತಿ ನಿರಾಕರಿಸಲಾಗಿದೆ. ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಅನುಮತಿ ನೀಡಿ ಅಥವಾ ದೂರನ್ನು ಟೈಪ್ ಮಾಡಿ.", noSpeech: "ಮಾತು ಕೇಳಿಸಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ ಅಥವಾ ದೂರನ್ನು ಟೈಪ್ ಮಾಡಿ.", serviceError: "ಮಾತು ಗುರುತಿಸುವಿಕೆ ವಿಫಲವಾಗಿದೆ. ಸಂಪರ್ಕ ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ ಅಥವಾ ದೂರನ್ನು ಟೈಪ್ ಮಾಡಿ.", unexpectedEnd: "ಮಾತು ಸೆರೆಹಿಡಿಯುವ ಮೊದಲು ಧ್ವನಿ ಗುರುತಿಸುವಿಕೆ ನಿಂತಿತು. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ ಅಥವಾ ದೂರನ್ನು ಟೈಪ್ ಮಾಡಿ."
+  },
+  mr: {
+    start: "तुमची तक्रार बोला", stop: "ऐकणे थांबवा", listening: "ऐकत आहोत… आता बोला.", stopped: "आवाजाद्वारे मजकूर भरणे थांबवले.", complete: "बोललेला मजकूर तक्रारीत जोडला आहे.", unsupported: "या ब्राउझरमध्ये आवाज ओळखण्याची सुविधा उपलब्ध नाही. तुम्ही तक्रार टाइप करू शकता.", permissionDenied: "मायक्रोफोनची परवानगी नाकारली. ब्राउझरमध्ये परवानगी द्या किंवा तक्रार टाइप करा.", noSpeech: "आवाज ऐकू आला नाही. पुन्हा प्रयत्न करा किंवा तक्रार टाइप करा.", serviceError: "आवाज ओळखता आला नाही. कनेक्शन तपासून पुन्हा प्रयत्न करा किंवा तक्रार टाइप करा.", unexpectedEnd: "आवाज टिपण्यापूर्वी ओळख प्रक्रिया थांबली. पुन्हा प्रयत्न करा किंवा तक्रार टाइप करा."
+  }
+};
+
+type VoiceStatus = "idle" | "starting" | "listening" | "stopped" | "complete";
 
 const copy = {
   en: {
@@ -32,22 +70,36 @@ const translationNotice: Record<Language, string> = {
   mr: "तक्रारीचा मजकूर तुम्ही लिहिलेल्या मूळ भाषेतच राहील. ऑफलाइन भाषांतर उपलब्ध नाही."
 };
 
+const reviewCopy: Record<Language, { title: string; instructions: string; edit: string; confirm: string; confirmedTitle: string; confirmedMessage: string }> = {
+  en: { title: "Review your complaint", instructions: "Check these details before confirming.", edit: "Back to edit", confirm: "Confirm these details", confirmedTitle: "Details confirmed", confirmedMessage: "You confirmed this complaint summary. No report has been submitted.", },
+  hi: { title: "अपनी शिकायत की समीक्षा करें", instructions: "पुष्टि करने से पहले इन विवरणों को जाँचें।", edit: "वापस जाकर संपादित करें", confirm: "इन विवरणों की पुष्टि करें", confirmedTitle: "विवरण की पुष्टि हो गई", confirmedMessage: "आपने शिकायत के इन विवरणों की पुष्टि की है। कोई रिपोर्ट जमा नहीं की गई है।" },
+  kn: { title: "ನಿಮ್ಮ ದೂರನ್ನು ಪರಿಶೀಲಿಸಿ", instructions: "ದೃಢೀಕರಿಸುವ ಮೊದಲು ಈ ವಿವರಗಳನ್ನು ಪರಿಶೀಲಿಸಿ.", edit: "ಹಿಂದಕ್ಕೆ ಹೋಗಿ ತಿದ್ದುಪಡಿ ಮಾಡಿ", confirm: "ಈ ವಿವರಗಳನ್ನು ದೃಢೀಕರಿಸಿ", confirmedTitle: "ವಿವರಗಳು ದೃಢೀಕರಿಸಲಾಗಿದೆ", confirmedMessage: "ನೀವು ಈ ದೂರಿನ ವಿವರಗಳನ್ನು ದೃಢೀಕರಿಸಿದ್ದೀರಿ. ಯಾವುದೇ ವರದಿ ಸಲ್ಲಿಸಲಾಗಿಲ್ಲ." },
+  mr: { title: "तुमच्या तक्रारीचा आढावा घ्या", instructions: "पुष्टी करण्यापूर्वी हे तपशील तपासा.", edit: "मागे जाऊन संपादित करा", confirm: "या तपशीलांची पुष्टी करा", confirmedTitle: "तपशीलांची पुष्टी झाली", confirmedMessage: "तुम्ही या तक्रारीच्या तपशीलांची पुष्टी केली आहे. कोणतीही तक्रार सादर केलेली नाही." }
+};
+
 type HealthState = "checking" | "ok" | "unavailable";
 
 export default function App() {
   const [health, setHealth] = useState<HealthState>("checking");
-  const [language, setLanguage] = useState<Language>("en");
-  const [originalComplaint, setOriginalComplaint] = useState("");
-  const [category, setCategory] = useState<Category | "">("");
-  const [location, setLocation] = useState("");
-  const [urgency, setUrgency] = useState<Urgency>("medium");
-  const [analyzed, setAnalyzed] = useState(false);
-  const [validated, setValidated] = useState(false);
+  const [flow, dispatch] = useReducer(complaintFlowReducer, initialComplaintFlow);
   const [error, setError] = useState("");
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>("idle");
+  const [voiceProblem, setVoiceProblem] = useState<SpeechProblem | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const userStoppedRecognition = useRef(false);
+  const recognitionFailed = useRef(false);
+  const capturedFinalSpeech = useRef(false);
+  const { language, stage, analyzed } = flow;
+  const { description: originalComplaint, category, location, urgency } = flow.draft;
   const t = copy[language];
+  const voice = voiceCopy[language];
+  const review = reviewCopy[language];
   const missing = useMemo(() => analyzed ? nextMissingField(category, location) : null, [analyzed, category, location]);
 
   useEffect(() => {
+    if (!getSpeechRecognitionConstructor(window as unknown as SpeechRecognitionWindow)) {
+      setVoiceProblem("unsupported");
+    }
     fetch("/api/health")
       .then((response) => {
         if (!response.ok) throw new Error("Health endpoint returned an error");
@@ -57,13 +109,73 @@ export default function App() {
       .catch(() => setHealth("unavailable"));
   }, []);
 
+  function startVoiceRecognition() {
+    const Recognition = getSpeechRecognitionConstructor(window as unknown as SpeechRecognitionWindow);
+    if (!Recognition) {
+      setVoiceProblem("unsupported");
+      return;
+    }
+
+    const recognition = new Recognition();
+    recognition.lang = recognitionLocale[language];
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognitionRef.current = recognition;
+    userStoppedRecognition.current = false;
+    recognitionFailed.current = false;
+    capturedFinalSpeech.current = false;
+    setVoiceProblem(null);
+    setVoiceStatus("starting");
+
+    recognition.onstart = () => setVoiceStatus("listening");
+    recognition.onresult = (event) => {
+      const finalSpeech = getFinalSpeech(event);
+      if (!finalSpeech) return;
+      capturedFinalSpeech.current = true;
+      dispatch({ type: "append-speech", text: finalSpeech });
+    };
+    recognition.onerror = (event) => {
+      const problem = classifySpeechProblem(event.error);
+      if (problem) {
+        recognitionFailed.current = true;
+        setVoiceProblem(problem);
+      }
+      setVoiceStatus("idle");
+    };
+    recognition.onend = () => {
+      recognitionRef.current = null;
+      setVoiceStatus("idle");
+      if (recognitionFailed.current) return;
+      if (userStoppedRecognition.current) setVoiceStatus("stopped");
+      else if (capturedFinalSpeech.current) setVoiceStatus("complete");
+      else setVoiceProblem("unexpectedEnd");
+    };
+
+    try {
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      setVoiceStatus("idle");
+      setVoiceProblem("serviceError");
+    }
+  }
+
+  function stopVoiceRecognition() {
+    const recognition = recognitionRef.current;
+    if (!recognition) return;
+    userStoppedRecognition.current = true;
+    try {
+      recognition.stop();
+      setVoiceStatus("stopped");
+    } catch {
+      setVoiceProblem("serviceError");
+      setVoiceStatus("idle");
+    }
+  }
+
   function analyze() {
     const result = extractComplaint(originalComplaint, language);
-    setCategory(result.category ?? "");
-    setLocation(result.location);
-    setUrgency(result.urgency);
-    setAnalyzed(true);
-    setValidated(false);
+    dispatch({ type: "apply-extraction", category: result.category ?? "", location: result.location, urgency: result.urgency });
     setError("");
   }
 
@@ -73,20 +185,19 @@ export default function App() {
       document.getElementById(missing)?.focus();
       return;
     }
-    const result = complaintDraftSchema.safeParse({ description: originalComplaint, category, location, urgency });
+    const result = complaintDraftSchema.safeParse(flow.draft);
     if (!result.success) {
       setError(t.invalid);
       return;
     }
     setError("");
-    setValidated(true);
+    dispatch({ type: "open-review" });
   }
 
   function chooseCategoryAnswer(value: string) {
-    setCategory(value as Category | "");
     const match = categoryFromAnswer(value);
-    if (match) setCategory(match);
-    setValidated(false);
+    dispatch({ type: "set-category", category: match ?? value as Category | "" });
+    setError("");
   }
 
   return (
@@ -94,7 +205,7 @@ export default function App() {
       <header className="topbar">
         <a className="brand" href="#top" aria-label={t.home}><span className="brand-mark" aria-hidden="true">N</span><span>NammaFix</span></a>
         <label className="language-picker"><span>{t.language}</span>
-        <select value={language} onChange={(event) => setLanguage(event.target.value as Language)} aria-label={t.selectLanguage}>
+        <select value={language} onChange={(event) => dispatch({ type: "set-language", language: event.target.value as Language })} aria-label={t.selectLanguage}>
             <option value="en">English</option><option value="hi">हिन्दी</option><option value="kn">ಕನ್ನಡ</option><option value="mr">मराठी</option>
           </select>
         </label>
@@ -106,10 +217,20 @@ export default function App() {
         <p className="intro-copy">{t.intro}</p>
       </section>
 
-      <section className="form-card" aria-label={t.complaint}>
+      <section className="form-card" aria-label={stage === "details" ? t.complaint : review.title}>
+        {stage === "details" && <>
         <div className="section-heading"><span className="step-number">01</span><div><h2>{t.complaint}</h2><p>{t.languageHint}</p></div></div>
         <label className="field-label" htmlFor="description">{t.description}</label>
-        <textarea id="description" rows={5} value={originalComplaint} onChange={(event) => { setOriginalComplaint(event.target.value); setValidated(false); }} placeholder={t.placeholder} />
+        <textarea id="description" rows={5} value={originalComplaint} onChange={(event) => { dispatch({ type: "set-description", description: event.target.value }); setError(""); }} placeholder={t.placeholder} />
+        <div className="voice-control">
+          <button className="voice-button" type="button" onClick={voiceStatus === "listening" ? stopVoiceRecognition : startVoiceRecognition} disabled={voiceStatus === "starting"} aria-pressed={voiceStatus === "listening"}>
+            <span aria-hidden="true">{voiceStatus === "listening" ? "■" : "🎙"}</span>{voiceStatus === "listening" ? voice.stop : voice.start}
+          </button>
+          <span className="voice-locale">{recognitionLocale[language]}</span>
+        </div>
+        {(voiceStatus !== "idle" || voiceProblem) && <p className={`voice-message ${voiceProblem ? "voice-error" : ""}`} role="status" aria-live="polite">
+          {voiceProblem ? voice[voiceProblem] : voiceStatus === "starting" || voiceStatus === "listening" ? voice.listening : voiceStatus === "stopped" ? voice.stopped : voice.complete ? voice.complete : ""}
+        </p>}
         <p className="field-hint">{t.dictationHint}</p>
         <p className="field-hint translation-notice">{translationNotice[language]}</p>
         <button className="primary-button" type="button" onClick={analyze} disabled={!originalComplaint.trim()}>{t.analyze}<span aria-hidden="true">→</span></button>
@@ -125,16 +246,30 @@ export default function App() {
 
           {missing === "location" && <p className="follow-up" role="status">{t.locationQuestion}</p>}
           <label className="field-label" htmlFor="location">{t.location}</label>
-          <input id="location" value={location} onChange={(event) => { setLocation(event.target.value); setValidated(false); }} placeholder={t.locationQuestion} aria-required="true" />
+          <input id="location" value={location} onChange={(event) => { dispatch({ type: "set-location", location: event.target.value }); setError(""); }} placeholder={t.locationQuestion} aria-required="true" />
 
           <label className="field-label" htmlFor="urgency">{t.urgency}</label>
-          <select id="urgency" value={urgency} onChange={(event) => { setUrgency(event.target.value as Urgency); setValidated(false); }}>
+          <select id="urgency" value={urgency} onChange={(event) => { dispatch({ type: "set-urgency", urgency: event.target.value as Urgency }); setError(""); }}>
             {(["low", "medium", "high"] as const).map((value) => <option key={value} value={value}>{t.urgencies[value]}</option>)}
           </select>
 
           {error && <p className="error-message" role="alert">{error}</p>}
           <button className="primary-button" type="button" onClick={validate}>{t.next}<span aria-hidden="true">→</span></button>
-          {validated && <p className="success-message" role="status">{t.ready}</p>}
+        </div>}
+        </>}
+
+        {stage !== "details" && <div className="review-panel">
+          <div className="section-heading compact"><span className="step-number">03</span><div><h2>{stage === "confirmed" ? review.confirmedTitle : review.title}</h2><p>{stage === "confirmed" ? review.confirmedMessage : review.instructions}</p></div></div>
+          <dl className="review-summary">
+            <div><dt>{t.description}</dt><dd className="review-description">{originalComplaint}</dd></div>
+            <div><dt>{t.category}</dt><dd>{category ? t.categories[category] : "—"}</dd></div>
+            <div><dt>{t.location}</dt><dd>{location}</dd></div>
+            <div><dt>{t.urgency}</dt><dd>{t.urgencies[urgency]}</dd></div>
+          </dl>
+          <div className="review-actions">
+            <button className="secondary-button" type="button" onClick={() => { dispatch({ type: "back-to-edit" }); setError(""); }}>{review.edit}</button>
+            {stage === "review" && <button className="primary-button" type="button" onClick={() => dispatch({ type: "confirm" })}>{review.confirm}<span aria-hidden="true">→</span></button>}
+          </div>
         </div>}
       </section>
 
