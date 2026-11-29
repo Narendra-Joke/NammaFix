@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { complaintDraftSchema, extractComplaint, languageSchema, nextMissingField } from "../src/index.js";
+import { complaintDraftSchema, complaintReportSchema, extractComplaint, languageSchema, nextMissingField } from "../src/index.js";
 
 describe("supported interface languages", () => {
   it("accepts Marathi alongside the existing languages", () => {
@@ -144,5 +144,48 @@ describe("complaint draft validation", () => {
     expect(complaintDraftSchema.safeParse({ ...validDraft, category: "" }).success).toBe(false);
     expect(complaintDraftSchema.safeParse({ ...validDraft, urgency: "normal" }).success).toBe(false);
     expect(complaintDraftSchema.safeParse({ ...validDraft, urgency: "urgent" }).success).toBe(false);
+  });
+});
+
+describe("complaint report validation", () => {
+  it("accepts a complete locally saved report with a reference and timestamp", () => {
+    expect(complaintReportSchema.safeParse({
+      description: "Garbage near Jayanagar",
+      category: "garbage",
+      location: "Jayanagar",
+      urgency: "medium",
+      referenceId: "NMF-20261129-A1B2C",
+      createdAt: "2026-11-29T10:15:00.000Z",
+      status: "saved_locally"
+    }).success).toBe(true);
+  });
+
+  it("preserves the original complaint description rather than trimming it", () => {
+    const original = "  Garbage near Jayanagar.  ";
+    const parsed = complaintReportSchema.parse({
+      description: original,
+      category: "garbage",
+      location: "Jayanagar",
+      urgency: "medium",
+      referenceId: "NMF-20261129-A1B2C",
+      createdAt: "2026-11-29T10:15:00.000Z",
+      status: "saved_locally"
+    });
+    expect(parsed.description).toBe(original);
+  });
+
+  it("rejects malformed references, timestamps, and statuses", () => {
+    const validReport = {
+      description: "Garbage near Jayanagar",
+      category: "garbage",
+      location: "Jayanagar",
+      urgency: "medium",
+      referenceId: "NMF-20261129-A1B2C",
+      createdAt: "2026-11-29T10:15:00.000Z",
+      status: "saved_locally"
+    };
+    expect(complaintReportSchema.safeParse({ ...validReport, referenceId: "bad-id" }).success).toBe(false);
+    expect(complaintReportSchema.safeParse({ ...validReport, createdAt: "yesterday" }).success).toBe(false);
+    expect(complaintReportSchema.safeParse({ ...validReport, status: "resolved" }).success).toBe(false);
   });
 });

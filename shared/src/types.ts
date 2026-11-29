@@ -9,6 +9,12 @@ export interface ComplaintDraft {
   urgency: Urgency;
 }
 
+export interface ComplaintReport extends ComplaintDraft {
+  referenceId: string;
+  createdAt: string;
+  status: "saved_locally";
+}
+
 export interface ExtractedComplaint {
   category: Category | null;
   location: string;

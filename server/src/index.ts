@@ -1,13 +1,16 @@
-import express from "express";
+import { app } from "./app.js";
+import { closeDatabasePool } from "./db.js";
 
-const app = express();
 const port = Number(process.env.PORT ?? 3001);
 
-app.disable("x-powered-by");
-app.get("/api/health", (_request, response) => {
-  response.status(200).json({ status: "ok" });
-});
-
-app.listen(port, "0.0.0.0", () => {
+const server = app.listen(port, "0.0.0.0", () => {
   console.log(`NammaFix API listening on 0.0.0.0:${port}`);
 });
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    server.close(() => {
+      void closeDatabasePool().finally(() => process.exit(0));
+    });
+  });
+}

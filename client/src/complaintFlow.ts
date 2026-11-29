@@ -1,4 +1,4 @@
-import { complaintDraftSchema, type Category, type ComplaintDraft, type Language, type Urgency } from "@nammafix/shared";
+import { complaintDraftSchema, complaintReportSchema, type Category, type ComplaintDraft, type ComplaintReport, type Language, type Urgency } from "@nammafix/shared";
 
 export type ComplaintFlowStage = "details" | "review" | "confirmed";
 
@@ -14,6 +14,7 @@ export interface ComplaintFlowState {
   stage: ComplaintFlowStage;
   analyzed: boolean;
   draft: EditableComplaint;
+  report: ComplaintReport | null;
 }
 
 export type ComplaintFlowAction =
@@ -26,13 +27,16 @@ export type ComplaintFlowAction =
   | { type: "apply-extraction"; category: Category | ""; location: string; urgency: Urgency }
   | { type: "open-review" }
   | { type: "back-to-edit" }
-  | { type: "confirm" };
+  | { type: "edit-existing"; report: ComplaintReport }
+  | { type: "start-new" }
+  | { type: "confirm"; report: ComplaintReport };
 
 export const initialComplaintFlow: ComplaintFlowState = {
   language: "en",
   stage: "details",
   analyzed: false,
-  draft: { description: "", category: "", location: "", urgency: "medium" }
+  draft: { description: "", category: "", location: "", urgency: "medium" },
+  report: null
 };
 
 export function validateReviewDraft(draft: EditableComplaint): ComplaintDraft | null {
@@ -75,7 +79,26 @@ export function complaintFlowReducer(state: ComplaintFlowState, action: Complain
         : state;
     case "back-to-edit":
       return state.stage === "review" || state.stage === "confirmed" ? { ...state, stage: "details" } : state;
+    case "edit-existing":
+      if (!complaintReportSchema.safeParse(action.report).success) return state;
+      return {
+        ...state,
+        stage: "details",
+        analyzed: true,
+        draft: {
+          description: action.report.description,
+          category: action.report.category,
+          location: action.report.location,
+          urgency: action.report.urgency
+        },
+        report: action.report
+      };
+    case "start-new":
+      return { ...initialComplaintFlow, language: state.language };
     case "confirm":
-      return state.stage === "review" && isReviewEligible(state.draft) ? { ...state, stage: "confirmed" } : state;
+      if (state.stage !== "review" || !isReviewEligible(state.draft)) return state;
+      if (!complaintReportSchema.safeParse(action.report).success) return state;
+      if (action.report.description !== state.draft.description || action.report.category !== state.draft.category || action.report.location !== state.draft.location || action.report.urgency !== state.draft.urgency) return state;
+      return { ...state, stage: "confirmed", report: action.report };
   }
 }

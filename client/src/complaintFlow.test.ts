@@ -13,6 +13,12 @@ const validDraft = {
   location: "Jayanagar",
   urgency: "medium" as const
 };
+const validReport = {
+  ...validDraft,
+  referenceId: "NMF-20261129-ABCDE",
+  createdAt: "2026-11-29T10:15:00.000Z",
+  status: "saved_locally" as const
+};
 
 function readyForReview(): ComplaintFlowState {
   return {
@@ -50,10 +56,32 @@ describe("complaint review flow", () => {
   });
 
   it("returns from review to edit mode without losing the original complaint or extracted details", () => {
-    const review = complaintFlowReducer(readyForReview(), { type: "open-review" });
+    const review = { ...complaintFlowReducer(readyForReview(), { type: "open-review" }), stage: "confirmed" as const, report: validReport };
     const edit = complaintFlowReducer(review, { type: "back-to-edit" });
     expect(edit.stage).toBe("details");
     expect(edit.draft).toEqual(validDraft);
+    expect(edit.report?.referenceId).toBe(validReport.referenceId);
+    expect(edit.report?.createdAt).toBe(validReport.createdAt);
+  });
+
+  it("opens a selected history report in edit mode with all report fields and identity preserved", () => {
+    const editing = complaintFlowReducer(initialComplaintFlow, { type: "edit-existing", report: validReport });
+    expect(editing.stage).toBe("details");
+    expect(editing.analyzed).toBe(true);
+    expect(editing.draft).toEqual(validDraft);
+    expect(editing.report).toEqual(validReport);
+    expect(editing.report?.referenceId).toBe(validReport.referenceId);
+    expect(editing.report?.createdAt).toBe(validReport.createdAt);
+  });
+
+  it("starts a fresh draft for another issue while preserving the selected language", () => {
+    const completed = { ...readyForReview(), stage: "confirmed" as const, language: "mr" as const, report: validReport };
+    const next = complaintFlowReducer(completed, { type: "start-new" });
+    expect(next.language).toBe("mr");
+    expect(next.stage).toBe("details");
+    expect(next.analyzed).toBe(false);
+    expect(next.report).toBeNull();
+    expect(next.draft).toEqual({ description: "", category: "", location: "", urgency: "medium" });
   });
 
   it("changes interface language without translating or replacing the complaint draft", () => {
@@ -66,12 +94,14 @@ describe("complaint review flow", () => {
 
   it("requires explicit confirmation from the review stage", () => {
     const details = readyForReview();
-    expect(complaintFlowReducer(details, { type: "confirm" }).stage).toBe("details");
+    expect(complaintFlowReducer(details, { type: "confirm", report: validReport }).stage).toBe("details");
 
     const review = complaintFlowReducer(details, { type: "open-review" });
-    expect(complaintFlowReducer(review, { type: "confirm" }).stage).toBe("confirmed");
+    const confirmed = complaintFlowReducer(review, { type: "confirm", report: validReport });
+    expect(confirmed.stage).toBe("confirmed");
+    expect(confirmed.report?.referenceId).toBe(validReport.referenceId);
 
     const invalidReview = { ...review, draft: { ...review.draft, location: " " } };
-    expect(complaintFlowReducer(invalidReview, { type: "confirm" }).stage).toBe("review");
+    expect(complaintFlowReducer(invalidReview, { type: "confirm", report: validReport }).stage).toBe("review");
   });
 });

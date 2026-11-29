@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   categoryFromAnswer,
   complaintDraftSchema,
   extractComplaint,
   nextMissingField,
   type Category,
+  type ComplaintReport,
   type HealthResponse,
   type Language,
   type Urgency
@@ -18,7 +19,28 @@ import {
   type SpeechRecognitionLike,
   type SpeechRecognitionWindow
 } from "./voice/speechRecognition.js";
-import { complaintFlowReducer, initialComplaintFlow } from "./complaintFlow.js";
+import { complaintFlowReducer } from "./complaintFlow.js";
+import {
+  clearComplaintDraftSession,
+  completeAndClearComplaintDraft,
+  initializeComplaintFlow,
+  saveComplaintDraftSession
+} from "./complaintDraftSession.js";
+import ComplaintHistory from "./ComplaintHistory.js";
+import { historyCopy } from "./historyCopy.js";
+import { draftCopy } from "./draftCopy.js";
+import { ComplaintApiError } from "./complaintApi.js";
+import { createComplaintSubmission, submitAndRefreshHistory } from "./complaintSubmission.js";
+import { createComplaintEditor, updateAndRefreshHistory } from "./complaintEditing.js";
+import { authCopy } from "./authCopy.js";
+import { AuthClientError, createAuthClient, type AuthErrorCode } from "./authClient.js";
+import { authFlowReducer, initialAuthState } from "./authFlow.js";
+import LoginScreen from "./LoginScreen.js";
+import {
+  complaintHistoryReducer,
+  initialComplaintHistoryState,
+  loadComplaintHistory
+} from "./complaintHistoryState.js";
 
 const voiceCopy: Record<Language, {
   start: string;
@@ -70,31 +92,87 @@ const translationNotice: Record<Language, string> = {
   mr: "तक्रारीचा मजकूर तुम्ही लिहिलेल्या मूळ भाषेतच राहील. ऑफलाइन भाषांतर उपलब्ध नाही."
 };
 
-const reviewCopy: Record<Language, { title: string; instructions: string; edit: string; confirm: string; confirmedTitle: string; confirmedMessage: string }> = {
-  en: { title: "Review your complaint", instructions: "Check these details before confirming.", edit: "Back to edit", confirm: "Confirm these details", confirmedTitle: "Details confirmed", confirmedMessage: "You confirmed this complaint summary. No report has been submitted.", },
-  hi: { title: "अपनी शिकायत की समीक्षा करें", instructions: "पुष्टि करने से पहले इन विवरणों को जाँचें।", edit: "वापस जाकर संपादित करें", confirm: "इन विवरणों की पुष्टि करें", confirmedTitle: "विवरण की पुष्टि हो गई", confirmedMessage: "आपने शिकायत के इन विवरणों की पुष्टि की है। कोई रिपोर्ट जमा नहीं की गई है।" },
-  kn: { title: "ನಿಮ್ಮ ದೂರನ್ನು ಪರಿಶೀಲಿಸಿ", instructions: "ದೃಢೀಕರಿಸುವ ಮೊದಲು ಈ ವಿವರಗಳನ್ನು ಪರಿಶೀಲಿಸಿ.", edit: "ಹಿಂದಕ್ಕೆ ಹೋಗಿ ತಿದ್ದುಪಡಿ ಮಾಡಿ", confirm: "ಈ ವಿವರಗಳನ್ನು ದೃಢೀಕರಿಸಿ", confirmedTitle: "ವಿವರಗಳು ದೃಢೀಕರಿಸಲಾಗಿದೆ", confirmedMessage: "ನೀವು ಈ ದೂರಿನ ವಿವರಗಳನ್ನು ದೃಢೀಕರಿಸಿದ್ದೀರಿ. ಯಾವುದೇ ವರದಿ ಸಲ್ಲಿಸಲಾಗಿಲ್ಲ." },
-  mr: { title: "तुमच्या तक्रारीचा आढावा घ्या", instructions: "पुष्टी करण्यापूर्वी हे तपशील तपासा.", edit: "मागे जाऊन संपादित करा", confirm: "या तपशीलांची पुष्टी करा", confirmedTitle: "तपशीलांची पुष्टी झाली", confirmedMessage: "तुम्ही या तक्रारीच्या तपशीलांची पुष्टी केली आहे. कोणतीही तक्रार सादर केलेली नाही." }
+const reviewCopy: Record<Language, { title: string; instructions: string; edit: string; confirm: string; referenceLabel: string }> = {
+  en: { title: "Review your complaint", instructions: "Check these details before confirming.", edit: "Back to edit", confirm: "Confirm and save", referenceLabel: "Complaint reference ID" },
+  hi: { title: "अपनी शिकायत की समीक्षा करें", instructions: "पुष्टि करने से पहले इन विवरणों को जाँचें।", edit: "वापस जाकर संपादित करें", confirm: "पुष्टि करें और सहेजें", referenceLabel: "शिकायत संदर्भ आईडी" },
+  kn: { title: "ನಿಮ್ಮ ದೂರನ್ನು ಪರಿಶೀಲಿಸಿ", instructions: "ದೃಢೀಕರಿಸುವ ಮೊದಲು ಈ ವಿವರಗಳನ್ನು ಪರಿಶೀಲಿಸಿ.", edit: "ಹಿಂದಕ್ಕೆ ಹೋಗಿ ತಿದ್ದುಪಡಿ ಮಾಡಿ", confirm: "ದೃಢೀಕರಿಸಿ ಮತ್ತು ಉಳಿಸಿ", referenceLabel: "ದೂರು ಉಲ್ಲೇಖ ID" },
+  mr: { title: "तुमच्या तक्रारीचा आढावा घ्या", instructions: "पुष्टी करण्यापूर्वी हे तपशील तपासा.", edit: "मागे जाऊन संपादित करा", confirm: "पुष्टी करून जतन करा", referenceLabel: "तक्रार संदर्भ आयडी" }
+};
+const submissionCopy: Record<Language, { pending: string; notice: string; editNotice: string; confirmedTitle: string; confirmedMessage: string; error: string; conflict: string; updateError: string; notFound: string }> = {
+  en: { pending: "Saving complaint…", notice: "On confirmation, this prototype report is saved in NammaFix. It is not sent to a government authority.", editNotice: "This report is already saved in NammaFix. Confirming your edits updates the same report and keeps its reference ID and creation date.", confirmedTitle: "Complaint saved", confirmedMessage: "Your prototype complaint was saved in NammaFix. It has not been sent to a government authority.", error: "We couldn't save the complaint. Check your connection and try again.", conflict: "This complaint conflicts with a server record. No new complaint was created. Review your changes and try again.", updateError: "We couldn't update the complaint. Check your connection and try again.", notFound: "This complaint no longer exists in NammaFix, so it was not updated." },
+  hi: { pending: "शिकायत सहेजी जा रही है…", notice: "पुष्टि करने पर यह प्रोटोटाइप शिकायत NammaFix में सहेजी जाएगी। इसे किसी सरकारी विभाग को नहीं भेजा जाएगा।", editNotice: "यह शिकायत NammaFix में पहले से सहेजी गई है। पुष्टि करने पर यही शिकायत अपडेट होगी और इसकी संदर्भ आईडी व निर्माण तिथि वही रहेगी।", confirmedTitle: "शिकायत सहेजी गई", confirmedMessage: "आपकी प्रोटोटाइप शिकायत NammaFix में सहेजी गई है। इसे किसी सरकारी विभाग को नहीं भेजा गया है।", error: "शिकायत सहेजी नहीं जा सकी। अपना कनेक्शन जाँचें और फिर कोशिश करें।", conflict: "यह शिकायत सर्वर के रिकॉर्ड से टकराती है। कोई नई शिकायत नहीं बनाई गई। विवरण जाँचकर फिर कोशिश करें।", updateError: "शिकायत अपडेट नहीं हो सकी। अपना कनेक्शन जाँचें और फिर कोशिश करें।", notFound: "यह शिकायत अब NammaFix में मौजूद नहीं है, इसलिए इसे अपडेट नहीं किया गया।" },
+  kn: { pending: "ದೂರನ್ನು ಉಳಿಸಲಾಗುತ್ತಿದೆ…", notice: "ದೃಢೀಕರಿಸಿದಾಗ ಈ ಮಾದರಿ ದೂರನ್ನು NammaFix ನಲ್ಲಿ ಉಳಿಸಲಾಗುತ್ತದೆ. ಇದನ್ನು ಯಾವುದೇ ಸರ್ಕಾರಿ ಇಲಾಖೆಗೆ ಕಳುಹಿಸುವುದಿಲ್ಲ.", editNotice: "ಈ ದೂರು ಈಗಾಗಲೇ NammaFix ನಲ್ಲಿ ಉಳಿಸಲಾಗಿದೆ. ದೃಢೀಕರಿಸಿದಾಗ ಇದೇ ದೂರನ್ನು ನವೀಕರಿಸಲಾಗುತ್ತದೆ ಮತ್ತು ಉಲ್ಲೇಖ ID ಹಾಗೂ ರಚನೆಯ ದಿನಾಂಕ ಬದಲಾಗುವುದಿಲ್ಲ.", confirmedTitle: "ದೂರು ಉಳಿಸಲಾಗಿದೆ", confirmedMessage: "ನಿಮ್ಮ ಮಾದರಿ ದೂರನ್ನು NammaFix ನಲ್ಲಿ ಉಳಿಸಲಾಗಿದೆ. ಇದನ್ನು ಯಾವುದೇ ಸರ್ಕಾರಿ ಇಲಾಖೆಗೆ ಕಳುಹಿಸಲಾಗಿಲ್ಲ.", error: "ದೂರನ್ನು ಉಳಿಸಲಾಗಲಿಲ್ಲ. ನಿಮ್ಮ ಸಂಪರ್ಕವನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.", conflict: "ಈ ದೂರು ಸರ್ವರ್ ದಾಖಲೆಯೊಂದಿಗೆ ಸಂಘರ್ಷ ಹೊಂದಿದೆ. ಹೊಸ ದೂರು ರಚಿಸಲಾಗಿಲ್ಲ. ವಿವರಗಳನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.", updateError: "ದೂರನ್ನು ನವೀಕರಿಸಲಾಗಲಿಲ್ಲ. ನಿಮ್ಮ ಸಂಪರ್ಕವನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.", notFound: "ಈ ದೂರು ಈಗ NammaFix ನಲ್ಲಿ ಇಲ್ಲ, ಆದ್ದರಿಂದ ಅದನ್ನು ನವೀಕರಿಸಲಾಗಿಲ್ಲ." },
+  mr: { pending: "तक्रार जतन होत आहे…", notice: "पुष्टी केल्यावर ही नमुना तक्रार NammaFix मध्ये जतन होईल. ती कोणत्याही सरकारी विभागाकडे पाठवली जाणार नाही.", editNotice: "ही तक्रार NammaFix मध्ये आधीच जतन आहे. पुष्टी केल्यावर हीच तक्रार अपडेट होईल आणि तिचा संदर्भ आयडी व निर्मितीची तारीख कायम राहील.", confirmedTitle: "तक्रार जतन झाली", confirmedMessage: "तुमची नमुना तक्रार NammaFix मध्ये जतन झाली आहे. ती कोणत्याही सरकारी विभागाकडे पाठवलेली नाही.", error: "तक्रार जतन करता आली नाही. तुमचे कनेक्शन तपासून पुन्हा प्रयत्न करा.", conflict: "ही तक्रार सर्व्हरवरील नोंदीशी जुळत नाही. नवीन तक्रार तयार केलेली नाही. तपशील तपासून पुन्हा प्रयत्न करा.", updateError: "तक्रार अपडेट करता आली नाही. तुमचे कनेक्शन तपासून पुन्हा प्रयत्न करा.", notFound: "ही तक्रार आता NammaFix मध्ये नाही, त्यामुळे ती अपडेट केली नाही." }
 };
 
 type HealthState = "checking" | "ok" | "unavailable";
 
-export default function App() {
+interface ComplaintApplicationProps {
+  initialLanguage: Language;
+  onLanguageChange: (language: Language) => void;
+  onLogout: () => void;
+  onSessionExpired: () => void;
+  logoutPending: boolean;
+  logoutError: AuthErrorCode | null;
+}
+
+function ComplaintApplication({ initialLanguage, onLanguageChange, onLogout, onSessionExpired, logoutPending, logoutError }: ComplaintApplicationProps) {
   const [health, setHealth] = useState<HealthState>("checking");
-  const [flow, dispatch] = useReducer(complaintFlowReducer, initialComplaintFlow);
+  const [flow, dispatch] = useReducer(complaintFlowReducer, initialLanguage, initializeComplaintFlow);
+  const [historyState, historyDispatch] = useReducer(complaintHistoryReducer, initialComplaintHistoryState);
   const [error, setError] = useState("");
+  const [submissionError, setSubmissionError] = useState<"error" | "conflict" | "not-found" | null>(null);
+  const [submissionPending, setSubmissionPending] = useState(false);
+  const submission = useMemo(() => createComplaintSubmission(), []);
+  const editor = useMemo(() => createComplaintEditor(), []);
+  const confirmationLock = useRef(false);
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>("idle");
   const [voiceProblem, setVoiceProblem] = useState<SpeechProblem | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const userStoppedRecognition = useRef(false);
   const recognitionFailed = useRef(false);
   const capturedFinalSpeech = useRef(false);
+  const historyRequestLock = useRef(false);
+  const historyRefreshQueued = useRef(false);
+  const refreshHistoryRef = useRef<() => Promise<void>>(() => Promise.resolve());
   const { language, stage, analyzed } = flow;
   const { description: originalComplaint, category, location, urgency } = flow.draft;
   const t = copy[language];
   const voice = voiceCopy[language];
   const review = reviewCopy[language];
+  const history = historyCopy[language];
+  const draftText = draftCopy[language];
   const missing = useMemo(() => analyzed ? nextMissingField(category, location) : null, [analyzed, category, location]);
+
+  useEffect(() => { saveComplaintDraftSession(flow); }, [flow]);
+
+  const refreshHistory = useCallback(async () => {
+    if (historyRequestLock.current) {
+      historyRefreshQueued.current = true;
+      return;
+    }
+    historyRequestLock.current = true;
+    historyDispatch({ type: "load-start" });
+    try {
+      const result = await loadComplaintHistory();
+      if (result.status === "unauthorized") {
+        onSessionExpired();
+        return;
+      }
+      historyDispatch(result.status === "loaded"
+        ? { type: "load-success", reports: result.reports }
+        : { type: "load-failure" });
+    } finally {
+      historyRequestLock.current = false;
+      if (historyRefreshQueued.current) {
+        historyRefreshQueued.current = false;
+        queueMicrotask(() => { void refreshHistoryRef.current(); });
+      }
+    }
+  }, [onSessionExpired]);
+  refreshHistoryRef.current = refreshHistory;
+
+  useEffect(() => { void refreshHistory(); }, [refreshHistory]);
 
   useEffect(() => {
     if (!getSpeechRecognitionConstructor(window as unknown as SpeechRecognitionWindow)) {
@@ -194,10 +272,61 @@ export default function App() {
     dispatch({ type: "open-review" });
   }
 
+  async function confirmComplaint() {
+    if (confirmationLock.current || flow.stage !== "review") return;
+    confirmationLock.current = true;
+    setSubmissionError(null);
+    setSubmissionPending(true);
+    try {
+      const validDraft = complaintDraftSchema.parse(flow.draft);
+      const editedReport = flow.report;
+      const report = await completeAndClearComplaintDraft(() => flow.report
+        ? updateAndRefreshHistory(editor.update, flow.report, validDraft, refreshHistory)
+        : submitAndRefreshHistory(
+          submission.submit,
+          validDraft,
+          historyState.reports.map((saved) => saved.referenceId),
+          refreshHistory
+        ));
+      dispatch({ type: "confirm", report });
+      if (editedReport) {
+        requestAnimationFrame(() => document.getElementById(`history-item-${editedReport.referenceId}`)?.scrollIntoView({ behavior: "smooth", block: "center" }));
+      }
+    } catch (cause) {
+      if (cause instanceof ComplaintApiError && cause.code === "unauthorized") {
+        onSessionExpired();
+        return;
+      }
+      if (cause instanceof ComplaintApiError && cause.code === "not-found") setSubmissionError("not-found");
+      else if (cause instanceof ComplaintApiError && cause.code === "conflict") setSubmissionError("conflict");
+      else setSubmissionError("error");
+    } finally {
+      setSubmissionPending(false);
+      confirmationLock.current = false;
+    }
+  }
+
   function chooseCategoryAnswer(value: string) {
     const match = categoryFromAnswer(value);
     dispatch({ type: "set-category", category: match ?? value as Category | "" });
     setError("");
+  }
+
+  function editHistoryReport(report: ComplaintReport) {
+    if (submissionPending) return;
+    setError("");
+    setSubmissionError(null);
+    dispatch({ type: "edit-existing", report });
+    requestAnimationFrame(() => document.getElementById("complaint-form")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
+
+  function discardDraft() {
+    if (submissionPending) return;
+    clearComplaintDraftSession();
+    submission.reset();
+    dispatch({ type: "start-new" });
+    setError("");
+    setSubmissionError(null);
   }
 
   return (
@@ -205,11 +334,16 @@ export default function App() {
       <header className="topbar">
         <a className="brand" href="#top" aria-label={t.home}><span className="brand-mark" aria-hidden="true">N</span><span>NammaFix</span></a>
         <label className="language-picker"><span>{t.language}</span>
-        <select value={language} onChange={(event) => dispatch({ type: "set-language", language: event.target.value as Language })} aria-label={t.selectLanguage}>
+        <select value={language} onChange={(event) => { const selected = event.target.value as Language; dispatch({ type: "set-language", language: selected }); onLanguageChange(selected); }} aria-label={t.selectLanguage}>
             <option value="en">English</option><option value="hi">हिन्दी</option><option value="kn">ಕನ್ನಡ</option><option value="mr">मराठी</option>
           </select>
         </label>
+        <button className="secondary-button signout-button" type="button" onClick={onLogout} disabled={logoutPending}>
+          {logoutPending ? authCopy[language].loggingOut : authCopy[language].logout}
+        </button>
       </header>
+
+      {logoutError && <p className="error-message auth-logout-error" role="alert">{authCopy[language].errors[logoutError]}</p>}
 
       <section className="intro-panel" id="top">
         <p className="eyebrow">{t.eyebrow}</p>
@@ -217,9 +351,10 @@ export default function App() {
         <p className="intro-copy">{t.intro}</p>
       </section>
 
-      <section className="form-card" aria-label={stage === "details" ? t.complaint : review.title}>
+      <section className="form-card" id="complaint-form" aria-label={stage === "details" ? t.complaint : review.title}>
         {stage === "details" && <>
         <div className="section-heading"><span className="step-number">01</span><div><h2>{t.complaint}</h2><p>{t.languageHint}</p></div></div>
+        {flow.report && <div className="edit-report-meta"><span>{review.referenceLabel}: <code>{flow.report.referenceId}</code></span><span>{history.created}: <time dateTime={flow.report.createdAt}>{flow.report.createdAt}</time></span></div>}
         <label className="field-label" htmlFor="description">{t.description}</label>
         <textarea id="description" rows={5} value={originalComplaint} onChange={(event) => { dispatch({ type: "set-description", description: event.target.value }); setError(""); }} placeholder={t.placeholder} />
         <div className="voice-control">
@@ -256,22 +391,46 @@ export default function App() {
           {error && <p className="error-message" role="alert">{error}</p>}
           <button className="primary-button" type="button" onClick={validate}>{t.next}<span aria-hidden="true">→</span></button>
         </div>}
+        {(originalComplaint.trim() || analyzed || flow.report !== null) && <button className="secondary-button draft-discard-button" type="button" onClick={discardDraft} disabled={submissionPending}>{draftText.discard}</button>}
         </>}
 
         {stage !== "details" && <div className="review-panel">
-          <div className="section-heading compact"><span className="step-number">03</span><div><h2>{stage === "confirmed" ? review.confirmedTitle : review.title}</h2><p>{stage === "confirmed" ? review.confirmedMessage : review.instructions}</p></div></div>
+          <div className="section-heading compact"><span className="step-number">03</span><div><h2>{stage === "confirmed" ? submissionCopy[language].confirmedTitle : review.title}</h2><p>{stage === "confirmed" ? submissionCopy[language].confirmedMessage : review.instructions}</p></div></div>
           <dl className="review-summary">
             <div><dt>{t.description}</dt><dd className="review-description">{originalComplaint}</dd></div>
             <div><dt>{t.category}</dt><dd>{category ? t.categories[category] : "—"}</dd></div>
             <div><dt>{t.location}</dt><dd>{location}</dd></div>
             <div><dt>{t.urgency}</dt><dd>{t.urgencies[urgency]}</dd></div>
+            {flow.report && <>
+              <div><dt>{review.referenceLabel}</dt><dd><code>{flow.report.referenceId}</code></dd></div>
+              <div><dt>{history.created}</dt><dd><time dateTime={flow.report.createdAt}>{flow.report.createdAt}</time></dd></div>
+            </>}
           </dl>
           <div className="review-actions">
-            <button className="secondary-button" type="button" onClick={() => { dispatch({ type: "back-to-edit" }); setError(""); }}>{review.edit}</button>
-            {stage === "review" && <button className="primary-button" type="button" onClick={() => dispatch({ type: "confirm" })}>{review.confirm}<span aria-hidden="true">→</span></button>}
+            <button className="secondary-button" type="button" disabled={submissionPending} onClick={() => { dispatch({ type: "back-to-edit" }); setError(""); setSubmissionError(null); }}>{review.edit}</button>
+            {stage === "review" && <button className="primary-button" type="button" onClick={() => { void confirmComplaint(); }} disabled={submissionPending}>{submissionPending ? submissionCopy[language].pending : review.confirm}<span aria-hidden="true">→</span></button>}
+            {stage === "review" && <button className="secondary-button" type="button" onClick={discardDraft} disabled={submissionPending}>{draftText.discard}</button>}
+            {stage === "confirmed" && <button className="primary-button" type="button" onClick={() => { clearComplaintDraftSession(); submission.reset(); dispatch({ type: "start-new" }); setError(""); setSubmissionError(null); }}>{history.anotherIssue}</button>}
           </div>
+          {stage === "review" && <p className="submission-notice">{flow.report ? submissionCopy[language].editNotice : submissionCopy[language].notice}</p>}
+          {stage === "review" && submissionError && <p className="error-message" role="alert">{submissionError === "conflict" ? submissionCopy[language].conflict : submissionError === "not-found" ? submissionCopy[language].notFound : flow.report ? submissionCopy[language].updateError : submissionCopy[language].error}</p>}
+          {stage === "confirmed" && flow.report && <div className="reference-card" aria-label={review.referenceLabel}>
+            <span>{review.referenceLabel}</span><code>{flow.report.referenceId}</code>
+          </div>}
         </div>}
       </section>
+
+      <ComplaintHistory
+        reports={historyState.reports}
+        loadState={historyState.status}
+        onRetry={() => { void refreshHistory(); }}
+        onEdit={editHistoryReport}
+        editDisabled={submissionPending}
+        language={language}
+        labels={{ category: t.category, location: t.location, urgency: t.urgency }}
+        categories={t.categories}
+        urgencies={t.urgencies}
+      />
 
       <footer className="service-status" role="status" aria-live="polite">
         <span className={`status-dot ${health}`} aria-hidden="true" />
@@ -279,4 +438,89 @@ export default function App() {
       </footer>
     </main>
   );
+}
+
+function authErrorCode(error: unknown): AuthErrorCode {
+  return error instanceof AuthClientError ? error.code : "network";
+}
+
+export default function App() {
+  const [language, setLanguage] = useState<Language>("en");
+  const [auth, dispatch] = useReducer(authFlowReducer, initialAuthState);
+  const client = useMemo(() => createAuthClient(), []);
+  const operationLock = useRef(false);
+  const sessionExpired = useCallback(() => dispatch({ type: "check-anonymous" }), []);
+
+  useEffect(() => {
+    let active = true;
+    client.currentSession()
+      .then((session) => {
+        if (!active) return;
+        dispatch(session ? { type: "check-authenticated", session } : { type: "check-anonymous" });
+      })
+      .catch((error: unknown) => {
+        if (active) dispatch({ type: "check-failed", error: authErrorCode(error) });
+      });
+    return () => { active = false; };
+  }, [client]);
+
+  async function checkSessionAgain() {
+    if (operationLock.current) return;
+    dispatch({ type: "check-start" });
+    try {
+      const session = await client.currentSession();
+      dispatch(session ? { type: "check-authenticated", session } : { type: "check-anonymous" });
+    } catch (error) {
+      dispatch({ type: "check-failed", error: authErrorCode(error) });
+    }
+  }
+
+  async function login(username: string, password: string) {
+    if (operationLock.current) return;
+    operationLock.current = true;
+    dispatch({ type: "login-start" });
+    try {
+      const session = await client.login(username, password);
+      dispatch({ type: "login-succeeded", session });
+    } catch (error) {
+      dispatch({ type: "login-failed", error: authErrorCode(error) });
+    } finally {
+      operationLock.current = false;
+    }
+  }
+
+  async function logout() {
+    if (operationLock.current) return;
+    operationLock.current = true;
+    dispatch({ type: "logout-start" });
+    try {
+      await client.logout();
+      dispatch({ type: "logout-succeeded" });
+    } catch (error) {
+      dispatch({ type: "logout-failed", error: authErrorCode(error) });
+    } finally {
+      operationLock.current = false;
+    }
+  }
+
+  if (auth.status === "authenticated") {
+    return <ComplaintApplication
+      initialLanguage={language}
+      onLanguageChange={setLanguage}
+      onLogout={() => { void logout(); }}
+      onSessionExpired={sessionExpired}
+      logoutPending={auth.operation === "logout"}
+      logoutError={auth.error === "required" ? null : auth.error}
+    />;
+  }
+
+  return <LoginScreen
+    language={language}
+    checking={auth.status === "checking"}
+    pending={auth.operation === "login"}
+    error={auth.error}
+    onLanguageChange={setLanguage}
+    onSubmit={(username, password) => { void login(username, password); }}
+    onRetry={() => { void checkSessionAgain(); }}
+  />;
 }
