@@ -1,0 +1,25 @@
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #172c27;
+  background: #f5f7f4;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; min-height: 100vh; }
+.page-shell { min-height: 100vh; padding: 28px 22px; display: flex; flex-direction: column; max-width: 960px; margin: auto; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 750; letter-spacing: -.03em; font-size: 1.12rem; }
+.brand-mark { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 12px; color: white; background: #16765b; }
+.welcome { width: min(100%, 640px); margin: auto 0; padding: 64px 0 76px; }
+.eyebrow { color: #16765b; font-size: .78rem; font-weight: 750; letter-spacing: .12em; }
+h1 { max-width: 620px; margin: 16px 0; font-size: clamp(2.5rem, 9vw, 4.75rem); line-height: 1.04; letter-spacing: -.055em; }
+.intro { max-width: 520px; color: #53635d; font-size: 1.1rem; line-height: 1.7; }
+.primary-button { margin-top: 24px; padding: 15px 20px; border: 0; border-radius: 12px; color: white; background: #16765b; font: inherit; font-weight: 700; }
+.primary-button:disabled { opacity: .6; }
+.phase-note { color: #65746f; font-size: .9rem; }
+.service-status { display: flex; align-items: center; gap: 9px; color: #53635d; font-size: .9rem; }
+.status-dot { width: 9px; height: 9px; background: #d8a22c; border-radius: 100%; }
+.status-dot.ok { background: #16845e; }
+.status-dot.unavailable { background: #b6493c; }
+@media (min-width: 700px) { .page-shell { padding: 36px 48px; } }

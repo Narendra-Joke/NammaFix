@@ -1,0 +1,14 @@
+{
+  "name": "nammafix",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": ["client", "server", "shared"],
+  "scripts": {
+    "dev": "npm run build --workspace=@nammafix/shared && concurrently -k -n api,web -c blue,green \"npm:dev --workspace=@nammafix/server\" \"npm:dev --workspace=@nammafix/client\"",
+    "build": "npm run build --workspace=@nammafix/shared && npm run build --workspace=@nammafix/server && npm run build --workspace=@nammafix/client",
+    "typecheck": "npm run build --workspace=@nammafix/shared && npm run typecheck --workspace=@nammafix/server && npm run typecheck --workspace=@nammafix/client"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
