@@ -7,7 +7,7 @@ const categoryRules: Rule[] = [
   { category: "water", terms: ["water supply", "water problem", "no water", "पानी", "जलापूर्ति", "ನೀರು", "ನೀರಿನ", "neeru", "pani", "water"] },
   { category: "streetlight", terms: ["streetlight", "street light", "lamp post", "ಬೀದಿ ದೀಪ", "ವಿದ್ಯುತ್ ದೀಪ", "स्ट्रीट लाइट", "सड़क की बत्ती", "street light"] },
   { category: "drainage", terms: ["drain", "drainage", "sewage", "ಗಟಾರ", "ಚರಂಡಿ", "नाली", "गटर", "nali", "gutter"] },
-  { category: "pothole", terms: ["pothole", "ಪಾಟ್‌ಹೋಲ್", "ಗುಂಡಿ", "गड्ढा", "pot hole", "gundi", "gadde"] },
+  { category: "pothole", terms: ["pothole", "ಪಾಟ್‌ಹೋಲ್", "ಗುಂಡಿ", "गड्ढा", "pot hole", "path hole", "gundi", "gadde"] },
   { category: "road_damage", terms: ["road damage", "broken road", "damaged road", "roads are damaged", "ರಸ್ತೆ ಹಾಳಾಗಿದೆ", "ರಸ್ತೆ ಹಾಳು", "सड़क खराब", "टूटी सड़क", "रास्ता खराब", "ರಸ್ತೆ ಹಾಳಾಗಿದೆ", "raste haalagide"] }
 ];
 
@@ -34,17 +34,32 @@ function detectCategory(text: string): Category | null {
   return null;
 }
 
+function stripHindiLocationContext(candidate: string): string {
+  const contextPattern = /(?:^|\s)(?:हे|अरे|इधर|उधर)\b|(?:मेरे|हमारे|अपने)\s+(?:घर|मकान|इलाके|क्षेत्र|एरिया|मोहल्ले)\b|(?:घर\s+)?के\s+(?:सामने|पास|नज़दीक|बगल(?:\s+में)?)(?=\s|$)/gu;
+  let lastContextEnd = 0;
+  for (const match of candidate.matchAll(contextPattern)) {
+    lastContextEnd = (match.index ?? 0) + match[0].length;
+  }
+  return candidate.slice(lastContextEnd).trim();
+}
+
 function detectLocation(text: string, language: Language): string {
   const explicitHindi = /(?:^|[\s,])(?:जगह|स्थान|लोकेशन)(?:\s+(?:का नाम|है))?\s*[:：-]?\s*(.+?)(?=\s+है(?:\s|[।.!?,]|$)|[,।.!?]|$)/u.exec(text)?.[1]?.trim();
+  const hindiBeforeMein = [...text.matchAll(/([^।.!?]*?)\s+में(?=$|[\s,।.!?])/gu)]
+    .map((match) => stripHindiLocationContext(match[1]?.trim() ?? ""))
+    .filter(Boolean);
   const kannadaSuffix = /([\p{L}\p{M}\d]+)(?:ದಲ್ಲಿ|ನಲ್ಲಿ|ಯಲ್ಲಿ)(?=$|[,.!?।])/u.exec(text)?.[1]?.trim();
   const transliteratedHindi = /^(.+?)\s+(?:mein|me)\b/i.exec(text)?.[1]?.trim();
+  const englishInLocalities = [...text.matchAll(/\bin\s+(?!my\b|our\b|the\b|front\s+of\b|this\b|that\b|a\b|an\b)(.+?)(?=$|\b(?:there is|there are|there was|there were|is|are|was|were|and|but|because|then|near|at|on|opposite|beside|outside)\b|[.!?,;])/gi)]
+    .map((match) => match[1]?.trim())
+    .filter((candidate): candidate is string => Boolean(candidate));
   const markers = [
     /\b(?:near|at|on|opposite|beside|outside|in front of)\s+(.+?)(?=$|\b(?:and|but|because|there is|it is)\b|[.!?])/i,
-    /(?:के पास|के सामने|में|पर|नज़दीक|नजिक)\s*(.+?)(?=$|[।.!?,;])/u,
+    /(?:के पास|के सामने|पर|नज़दीक|नजिक)\s*(.+?)(?=$|[।.!?,;])/u,
     /(?:ಹತ್ತಿರ|ಬಳಿ|ಪಕ್ಕದಲ್ಲಿ|ಮುಂದೆ|ನಲ್ಲಿ|ಅಲ್ಲಿ)\s*(.+?)(?=$|[.!?,;])/u,
     /\b(?:hatra|hattira|alli|near|at)\s+(.+?)(?=$|\b(?:ide| ಇದೆ|and|but)\b|[.!?])/i
   ];
-  const candidates = [explicitHindi, kannadaSuffix, transliteratedHindi, ...markers.map((marker) => marker.exec(text)?.[1]?.trim())].filter(Boolean) as string[];
+  const candidates = [explicitHindi, ...hindiBeforeMein, kannadaSuffix, ...englishInLocalities, transliteratedHindi, ...markers.map((marker) => marker.exec(text)?.[1]?.trim())].filter(Boolean) as string[];
   const prefixMarkers = [
     /(.+?)\s+\b(?:near|opposite|beside|outside)\b/i,
     /(.+?)\s+(?:के पास|के सामने|में|पर|नज़दीक|नजिक)/u,

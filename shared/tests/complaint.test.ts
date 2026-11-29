@@ -8,6 +8,16 @@ describe("supported interface languages", () => {
 });
 
 describe("deterministic multilingual complaint extraction", () => {
+  it.each(["pothole", "pot hole", "path hole"])("classifies the English pothole variant %s", (term) => {
+    expect(extractComplaint(`There is one ${term} near Jayanagar.`, "en").category).toBe("pothole");
+  });
+
+  it("extracts the named locality ahead of a generic landmark in the voice transcript", () => {
+    const result = extractComplaint("hey in my area in Krishnappa Garden there is one path hole in front of my PG", "en");
+    expect(result.category).toBe("pothole");
+    expect(result.location).toBe("Krishnappa Garden");
+  });
+
   it("extracts category, location, and high urgency from English", () => {
     const result = extractComplaint("There is a pothole near Jayanagar 4th Block. It is dangerous.", "en");
     expect(result).toMatchObject({ category: "pothole", location: "Jayanagar 4th Block", urgency: "high" });
@@ -18,9 +28,32 @@ describe("deterministic multilingual complaint extraction", () => {
     expect(result.location).toBe("BTM Layout");
   });
 
+  it("does not guess a location from a generic landmark", () => {
+    const result = extractComplaint("There is garbage near my house.", "en");
+    expect(result.category).toBe("garbage");
+    expect(result.location).toBe("");
+    expect(nextMissingField(result.category, result.location)).toBe("location");
+  });
+
   it("extracts a Hindi locality after an explicit place indicator", () => {
     const result = extractComplaint("मेरे इलाके में कचरा जमा है, जगह जयनगर है।", "hi");
     expect(result.location).toBe("जयनगर");
+  });
+
+  it("extracts the locality before Hindi mein and excludes the complaint text that follows", () => {
+    const result = extractComplaint("हे इधर मेरे घर घर के सामने कृष्णप्पा गार्डन में बहुत सारे खड़े हैं रोड पर", "hi");
+    expect(result.location).toBe("कृष्णप्पा गार्डन");
+  });
+
+  it.each([
+    ["BTM Layout में कचरा जमा है।", "BTM Layout"],
+    ["जयनगर में सड़क पर गड्ढे हैं।", "जयनगर"]
+  ])("extracts a Hindi locality before mein from %s", (description, expectedLocation) => {
+    expect(extractComplaint(description, "hi").location).toBe(expectedLocation);
+  });
+
+  it("does not treat a generic Hindi area as a named locality", () => {
+    expect(extractComplaint("मेरे इलाके में कचरा जमा है।", "hi").location).toBe("");
   });
 
   it("extracts a Kannada locality with a location suffix", () => {
@@ -56,6 +89,11 @@ describe("deterministic multilingual complaint extraction", () => {
   it("extracts Hindi issue, location, and urgency", () => {
     const result = extractComplaint("जय नगर के पास कचरा जमा है, यह खतरनाक है", "hi");
     expect(result).toMatchObject({ category: "garbage", location: "जय नगर", urgency: "high" });
+  });
+
+  it("preserves Marathi keyword extraction with an English locality cue", () => {
+    const result = extractComplaint("कचरा near Whitefield", "mr");
+    expect(result).toMatchObject({ category: "garbage", location: "Whitefield" });
   });
 
   it("extracts Kannada issue and a location before a Kannada cue", () => {
