@@ -5,7 +5,7 @@ import type { Server } from "node:http";
 import type { ComplaintReport } from "@nammafix/shared";
 import { createApp } from "./app.js";
 import { DEMO_SESSION_COOKIE, createDemoSessionToken, type DemoAuthConfig } from "./auth.js";
-import type { ComplaintRepository } from "./complaintRepository.js";
+import { COMPLAINT_LIMIT_MESSAGE, ComplaintLimitExceededError, type ComplaintRepository } from "./complaintRepository.js";
 import type { UserRecord, UserRepository } from "./userRepository.js";
 
 const servers: Server[] = [];
@@ -31,11 +31,23 @@ function createMemoryUsers(initial: UserRecord[] = [makeUser()]) {
 
 function createMemoryComplaints(initial: Array<{ userId: number; report: ComplaintReport }> = []) {
   const records = new Map(initial.map(({ userId, report: item }) => [`${userId}:${item.referenceId}`, item]));
+  let createQueue = Promise.resolve();
   const repository: ComplaintRepository = {
     async create(userId, item) {
       const key = `${userId}:${item.referenceId}`;
       if ([...records.keys()].some((stored) => stored.endsWith(`:${item.referenceId}`))) throw Object.assign(new Error("duplicate"), { code: "23505" });
       records.set(key, item); return item;
+    },
+    async createWithinLimit(userId, item) {
+      let release!: () => void;
+      const previous = createQueue;
+      createQueue = new Promise<void>((resolve) => { release = resolve; });
+      await previous;
+      try {
+        const count = [...records.keys()].filter((key) => key.startsWith(`${userId}:`)).length;
+        if (count >= 5) throw new ComplaintLimitExceededError();
+        return await repository.create(userId, item);
+      } finally { release(); }
     },
     async list(userId) { return [...records.entries()].filter(([key]) => key.startsWith(`${userId}:`)).map(([, item]) => item); },
     async get(userId, referenceId) { return records.get(`${userId}:${referenceId}`) ?? null; },
@@ -125,6 +137,50 @@ describe("complaint ownership APIs", () => {
     const created = await requestApp("/api/complaints", complaints.repository, json(report), session(1), users.repository);
     expect(created).toMatchObject({ status: 201, body: report });
     expect((await requestApp("/api/complaints", complaints.repository, undefined, session(2, "resident_two"), users.repository)).body).toEqual([]);
+  });
+
+  it("allows a user to create five complaints and rejects the sixth with the clear limit message", async () => {
+    const complaints = createMemoryComplaints();
+    const created = [];
+    for (let index = 0; index < 5; index += 1) {
+      created.push(await requestApp("/api/complaints", complaints.repository, json({ ...report, referenceId: `NMF-20261130-ABC${index}X` })));
+    }
+    expect(created.map((result) => result.status)).toEqual([201, 201, 201, 201, 201]);
+    expect(await requestApp("/api/complaints", complaints.repository, json({ ...report, referenceId: "NMF-20261130-ABCDE" }))).toMatchObject({
+      status: 409,
+      body: { code: "COMPLAINT_LIMIT", error: COMPLAINT_LIMIT_MESSAGE }
+    });
+  });
+
+  it("allows another complaint after deleting one and keeps limits isolated by authenticated user", async () => {
+    const users = createMemoryUsers([makeUser(1, "resident_one"), makeUser(2, "resident_two", "other-password")]);
+    const initial = Array.from({ length: 5 }, (_, index) => ({ userId: 1, report: { ...report, referenceId: `NMF-20261130-ABC${index}X` } }));
+    const complaints = createMemoryComplaints(initial);
+    const deleteResponse = await requestApp("/api/complaints/NMF-20261130-ABC0X", complaints.repository, { method: "DELETE" }, session(1, "resident_one"), users.repository);
+    expect(deleteResponse.status).toBe(204);
+    const afterDelete = await requestApp("/api/complaints", complaints.repository, json({ ...report, referenceId: "NMF-20261130-NEW01" }), session(1, "resident_one"), users.repository);
+    expect(afterDelete.status).toBe(201);
+    const userB = await requestApp("/api/complaints", complaints.repository, json({ ...report, referenceId: "NMF-20261130-USERB" }), session(2, "resident_two"), users.repository);
+    expect(userB.status).toBe(201);
+  });
+
+  it("uses only the session user ID even if a request includes another user's ID", async () => {
+    const users = createMemoryUsers([makeUser(1, "resident_one"), makeUser(2, "resident_two", "other-password")]);
+    const initial = Array.from({ length: 5 }, (_, index) => ({ userId: 1, report: { ...report, referenceId: `NMF-20261130-ABC${index}X` } }));
+    const complaints = createMemoryComplaints(initial);
+    const response = await requestApp("/api/complaints", complaints.repository, json({ ...report, referenceId: "NMF-20261130-ATTAC", userId: 2 }), session(1, "resident_one"), users.repository);
+    expect(response.status).toBe(409);
+    expect(complaints.records.has(`2:${report.referenceId}`)).toBe(false);
+  });
+
+  it("serializes concurrent creates so a user cannot exceed five complaints", async () => {
+    const complaints = createMemoryComplaints();
+    const responses = await Promise.all(Array.from({ length: 8 }, (_, index) => requestApp(
+      "/api/complaints", complaints.repository, json({ ...report, referenceId: `NMF-20261130-CC${String(index).padStart(3, "0")}` })
+    )));
+    expect(responses.filter((result) => result.status === 201)).toHaveLength(5);
+    expect(responses.filter((result) => result.status === 409)).toHaveLength(3);
+    expect((await complaints.repository.list(1))).toHaveLength(5);
   });
 
   it("prevents a different user from reading, updating, or deleting another user's report", async () => {

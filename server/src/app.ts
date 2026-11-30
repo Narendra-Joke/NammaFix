@@ -2,7 +2,7 @@ import express, { type ErrorRequestHandler, type RequestHandler } from "express"
 import { compare, hash } from "bcryptjs";
 import { complaintReportSchema, loginRequestSchema, registerRequestSchema } from "@nammafix/shared";
 import { checkDatabaseConnection } from "./db.js";
-import { PostgresComplaintRepository, type ComplaintRepository } from "./complaintRepository.js";
+import { COMPLAINT_LIMIT_MESSAGE, ComplaintLimitExceededError, PostgresComplaintRepository, type ComplaintRepository } from "./complaintRepository.js";
 import { PostgresUserRepository, type UserRecord, type UserRepository } from "./userRepository.js";
 import {
   clearedSessionCookie, createDemoSessionToken, demoAuthConfigFromEnvironment,
@@ -121,9 +121,12 @@ export function createApp(
     const parsed = complaintReportSchema.safeParse(request.body);
     if (!parsed.success) { response.status(400).json({ error: "Invalid complaint report." }); return; }
     try {
-      const report = await complaints.create(request.authUser!.id, parsed.data);
+      const report = await complaints.createWithinLimit(request.authUser!.id, parsed.data);
       response.status(201).json(report);
     } catch (error) {
+      if (error instanceof ComplaintLimitExceededError) {
+        response.status(409).json({ code: "COMPLAINT_LIMIT", error: COMPLAINT_LIMIT_MESSAGE }); return;
+      }
       if ((error as { code?: string }).code === "23505") { response.status(409).json({ error: "A complaint with this reference ID already exists." }); return; }
       response.status(500).json({ error: "Unable to create complaint." });
     }

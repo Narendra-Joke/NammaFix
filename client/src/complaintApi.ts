@@ -7,6 +7,7 @@ export type ComplaintApiErrorCode =
   | "unauthorized"
   | "not-found"
   | "conflict"
+  | "complaint-limit"
   | "server"
   | "http"
   | "invalid-request"
@@ -14,8 +15,8 @@ export type ComplaintApiErrorCode =
   | "network";
 
 export class ComplaintApiError extends Error {
-  constructor(readonly code: ComplaintApiErrorCode, readonly status: number | null = null) {
-    super(complaintApiErrorMessage(code));
+  constructor(readonly code: ComplaintApiErrorCode, readonly status: number | null = null, message?: string) {
+    super(message ?? complaintApiErrorMessage(code));
     this.name = "ComplaintApiError";
   }
 }
@@ -25,6 +26,7 @@ function complaintApiErrorMessage(code: ComplaintApiErrorCode): string {
     case "unauthorized": return "Authentication is required to access complaints.";
     case "not-found": return "The requested complaint was not found.";
     case "conflict": return "A complaint with this reference ID already exists.";
+    case "complaint-limit": return "This is a testing site. Currently, you can create a maximum of 5 complaints per user. To submit another complaint, please delete an existing one first.";
     case "server": return "The complaint service could not complete the request.";
     case "http": return "The complaint request was rejected.";
     case "invalid-request": return "The complaint data is invalid.";
@@ -52,7 +54,18 @@ async function request(fetcher: FetchLike, path: string, init: RequestInit = {})
 }
 
 async function requireOk(response: Response): Promise<void> {
-  if (!response.ok) throw new ComplaintApiError(httpErrorCode(response.status), response.status);
+  if (response.ok) return;
+  if (response.status === 409) {
+    try {
+      const body = await response.json() as { code?: unknown; error?: unknown };
+      if (body.code === "COMPLAINT_LIMIT" && typeof body.error === "string") {
+        throw new ComplaintApiError("complaint-limit", response.status, body.error);
+      }
+    } catch (error) {
+      if (error instanceof ComplaintApiError) throw error;
+    }
+  }
+  throw new ComplaintApiError(httpErrorCode(response.status), response.status);
 }
 
 interface SafeSchema<T> {

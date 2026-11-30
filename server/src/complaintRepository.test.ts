@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ComplaintReport } from "@nammafix/shared";
-import { PostgresComplaintRepository, type ComplaintDbRow, type ComplaintSqlExecutor } from "./complaintRepository.js";
+import { ComplaintLimitExceededError, PostgresComplaintRepository, type ComplaintDbRow, type ComplaintSqlExecutor } from "./complaintRepository.js";
 
 const referenceId = "NMF-20261130-ABCDE";
 const createdAt = new Date("2026-11-30T08:00:00.000Z");
@@ -33,6 +33,84 @@ describe("PostgreSQL complaint repository", () => {
     expect(sql).toContain("VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)");
     expect(sql).not.toContain(referenceId);
     expect(values).toEqual([4, referenceId, report.description, report.category, report.location, report.urgency, report.status, report.createdAt]);
+  });
+
+  it("locks one authenticated user's transaction before counting and inserting", async () => {
+    const statements: Array<{ sql: string; values?: unknown[] }> = [];
+    const client = {
+      async query(sql: string, values?: unknown[]) {
+        statements.push({ sql, values });
+        if (sql.startsWith("SELECT COUNT")) return { rows: [{ count: 4 } as unknown as ComplaintDbRow], rowCount: 1 };
+        if (sql.startsWith("INSERT")) return { rows: [row], rowCount: 1 };
+        return { rows: [], rowCount: null };
+      },
+      release: vi.fn()
+    };
+    const repository = new PostgresComplaintRepository({ query: vi.fn(), connect: async () => client });
+    expect(await repository.createWithinLimit(17, report)).toEqual(report);
+    expect(statements.map(({ sql }) => sql)).toEqual([
+      "BEGIN",
+      "SELECT pg_advisory_xact_lock($1::bigint)",
+      "SELECT COUNT(*)::int AS count FROM complaints WHERE user_id = $1",
+      expect.stringContaining("INSERT INTO complaints"),
+      "COMMIT"
+    ]);
+    expect(statements[1]?.values).toEqual([17]);
+    expect(statements[2]?.values).toEqual([17]);
+    expect(client.release).toHaveBeenCalledOnce();
+  });
+
+  it("rolls back and does not insert when the user already has five complaints", async () => {
+    const statements: string[] = [];
+    const client = {
+      async query(sql: string) {
+        statements.push(sql);
+        if (sql.startsWith("SELECT COUNT")) return { rows: [{ count: 5 } as unknown as ComplaintDbRow], rowCount: 1 };
+        return { rows: [], rowCount: null };
+      },
+      release: vi.fn()
+    };
+    const repository = new PostgresComplaintRepository({ query: vi.fn(), connect: async () => client });
+    await expect(repository.createWithinLimit(17, report)).rejects.toBeInstanceOf(ComplaintLimitExceededError);
+    expect(statements).toEqual(["BEGIN", "SELECT pg_advisory_xact_lock($1::bigint)", "SELECT COUNT(*)::int AS count FROM complaints WHERE user_id = $1", "ROLLBACK"]);
+    expect(statements.some((sql) => sql.startsWith("INSERT"))).toBe(false);
+    expect(client.release).toHaveBeenCalledOnce();
+  });
+
+  it("keeps concurrent PostgreSQL repository creates within the user's limit", async () => {
+    let committedCount = 0;
+    let lockTail = Promise.resolve();
+    const pool = {
+      async query() { return { rows: [], rowCount: null }; },
+      async connect() {
+        let unlock: (() => void) | undefined;
+        return {
+          async query(sql: string) {
+            if (sql.startsWith("SELECT pg_advisory_xact_lock")) {
+              const prior = lockTail;
+              lockTail = new Promise<void>((resolve) => { unlock = resolve; });
+              await prior;
+            }
+            if (sql.startsWith("SELECT COUNT")) return { rows: [{ count: committedCount } as unknown as ComplaintDbRow], rowCount: 1 };
+            if (sql.startsWith("INSERT")) {
+              committedCount += 1;
+              return { rows: [row], rowCount: 1 };
+            }
+            if (sql === "COMMIT" || sql === "ROLLBACK") unlock?.();
+            return { rows: [], rowCount: null };
+          },
+          release() { unlock?.(); }
+        };
+      }
+    };
+    const repository = new PostgresComplaintRepository(pool);
+    const results = await Promise.allSettled(Array.from({ length: 8 }, (_, index) => repository.createWithinLimit(17, {
+      ...report,
+      referenceId: "NMF-20261130-C" + String(index).padStart(4, "0")
+    })));
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(5);
+    expect(results.filter((result) => result.status === "rejected" && result.reason instanceof ComplaintLimitExceededError)).toHaveLength(3);
+    expect(committedCount).toBe(5);
   });
 
   it("orders list queries newest first and parameterizes single-report lookups", async () => {

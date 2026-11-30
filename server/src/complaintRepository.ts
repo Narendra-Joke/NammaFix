@@ -6,6 +6,7 @@ import { databasePool } from "./db.js";
 
 export interface ComplaintRepository {
   create(userId: number, report: ComplaintReport): Promise<ComplaintReport>;
+  createWithinLimit(userId: number, report: ComplaintReport): Promise<ComplaintReport>;
   list(userId: number): Promise<ComplaintReport[]>;
   get(userId: number, referenceId: string): Promise<ComplaintReport | null>;
   update(userId: number, referenceId: string, report: ComplaintReport): Promise<ComplaintReport | null>;
@@ -27,6 +28,19 @@ export interface ComplaintSqlExecutor {
     rows: ComplaintDbRow[];
     rowCount: number | null;
   }>;
+}
+
+export interface ComplaintSqlClient extends ComplaintSqlExecutor { release(): void; }
+export interface ComplaintSqlPool extends ComplaintSqlExecutor { connect(): Promise<ComplaintSqlClient>; }
+
+export const MAX_COMPLAINTS_PER_USER = 5;
+export const COMPLAINT_LIMIT_MESSAGE = "This is a testing site. Currently, you can create a maximum of 5 complaints per user. To submit another complaint, please delete an existing one first.";
+
+export class ComplaintLimitExceededError extends Error {
+  constructor() {
+    super(COMPLAINT_LIMIT_MESSAGE);
+    this.name = "ComplaintLimitExceededError";
+  }
 }
 
 const REPORT_COLUMNS = `
@@ -55,7 +69,7 @@ function toComplaintReport(row: ComplaintDbRow): ComplaintReport {
 }
 
 export class PostgresComplaintRepository implements ComplaintRepository {
-  constructor(private readonly database: ComplaintSqlExecutor = databasePool) {}
+  constructor(private readonly database: ComplaintSqlExecutor & Partial<Pick<ComplaintSqlPool, "connect">> = databasePool) {}
 
   async create(userId: number, report: ComplaintReport): Promise<ComplaintReport> {
     const result = await this.database.query(
@@ -65,6 +79,42 @@ export class PostgresComplaintRepository implements ComplaintRepository {
       [userId, report.referenceId, report.description, report.category, report.location, report.urgency, report.status, report.createdAt]
     );
     return toComplaintReport(result.rows[0]!);
+  }
+
+  async createWithinLimit(userId: number, report: ComplaintReport): Promise<ComplaintReport> {
+    if (!this.database.connect) throw new Error("A transaction-capable database pool is required to create complaints.");
+    const client = await this.database.connect();
+    let transactionOpen = false;
+    try {
+      await client.query("BEGIN");
+      transactionOpen = true;
+      await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [userId]);
+      const count = await client.query(
+        "SELECT COUNT(*)::int AS count FROM complaints WHERE user_id = $1",
+        [userId]
+      );
+      if (Number(count.rows[0]?.count ?? 0) >= MAX_COMPLAINTS_PER_USER) {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+        throw new ComplaintLimitExceededError();
+      }
+      const result = await client.query(
+        `INSERT INTO complaints (user_id, reference_id, description, category, location, urgency, status, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)
+         RETURNING ${REPORT_COLUMNS}`,
+        [userId, report.referenceId, report.description, report.category, report.location, report.urgency, report.status, report.createdAt]
+      );
+      await client.query("COMMIT");
+      transactionOpen = false;
+      return toComplaintReport(result.rows[0]!);
+    } catch (error) {
+      if (transactionOpen) {
+        try { await client.query("ROLLBACK"); } catch { /* Preserve the original database error. */ }
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async list(userId: number): Promise<ComplaintReport[]> {

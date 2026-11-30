@@ -127,6 +127,7 @@ function ComplaintApplication({ initialLanguage, username, onLanguageChange, onL
   const [historyState, historyDispatch] = useReducer(complaintHistoryReducer, initialComplaintHistoryState);
   const [error, setError] = useState("");
   const [submissionError, setSubmissionError] = useState<"error" | "conflict" | "not-found" | null>(null);
+  const [submissionErrorMessage, setSubmissionErrorMessage] = useState<string | null>(null);
   const [submissionPending, setSubmissionPending] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ComplaintReport | null>(null);
   const [deletePendingReferenceId, setDeletePendingReferenceId] = useState<string | null>(null);
@@ -288,6 +289,7 @@ function ComplaintApplication({ initialLanguage, username, onLanguageChange, onL
     if (confirmationLock.current || flow.stage !== "review") return;
     confirmationLock.current = true;
     setSubmissionError(null);
+    setSubmissionErrorMessage(null);
     setSubmissionPending(true);
     try {
       const validDraft = complaintDraftSchema.parse(flow.draft);
@@ -311,6 +313,7 @@ function ComplaintApplication({ initialLanguage, username, onLanguageChange, onL
       }
       if (cause instanceof ComplaintApiError && cause.code === "not-found") setSubmissionError("not-found");
       else if (cause instanceof ComplaintApiError && cause.code === "conflict") setSubmissionError("conflict");
+      else if (cause instanceof ComplaintApiError && cause.code === "complaint-limit") setSubmissionErrorMessage(cause.message);
       else setSubmissionError("error");
     } finally {
       setSubmissionPending(false);
@@ -328,6 +331,7 @@ function ComplaintApplication({ initialLanguage, username, onLanguageChange, onL
     if (submissionPending) return;
     setError("");
     setSubmissionError(null);
+    setSubmissionErrorMessage(null);
     setDeleteNotice(false);
     dispatch({ type: "edit-existing", report });
     requestAnimationFrame(() => document.getElementById("complaint-form")?.scrollIntoView({ behavior: "smooth", block: "start" }));
@@ -383,6 +387,7 @@ function ComplaintApplication({ initialLanguage, username, onLanguageChange, onL
     dispatch({ type: "start-new" });
     setError("");
     setSubmissionError(null);
+    setSubmissionErrorMessage(null);
   }
 
   return (
@@ -465,14 +470,14 @@ function ComplaintApplication({ initialLanguage, username, onLanguageChange, onL
             </>}
           </dl>
           <div className="review-actions">
-            <button className="secondary-button" type="button" disabled={submissionPending} onClick={() => { dispatch({ type: "back-to-edit" }); setError(""); setSubmissionError(null); }}>{review.edit}</button>
+            <button className="secondary-button" type="button" disabled={submissionPending} onClick={() => { dispatch({ type: "back-to-edit" }); setError(""); setSubmissionError(null); setSubmissionErrorMessage(null); }}>{review.edit}</button>
             {stage === "review" && <button className="primary-button" type="button" onClick={() => { void confirmComplaint(); }} disabled={submissionPending}>{submissionPending ? submissionCopy[language].pending : review.confirm}<span aria-hidden="true">→</span></button>}
             {stage === "review" && <button className="secondary-button" type="button" onClick={discardDraft} disabled={submissionPending}>{draftText.discard}</button>}
             {stage === "review" && flow.report && <ComplaintDeleteButton report={flow.report} label={deletionText.button} loadingLabel={deletionText.loading} busy={deletePendingReferenceId === flow.report.referenceId} disabled={submissionPending || deletePendingReferenceId !== null} onDelete={requestComplaintDeletion} className="detail-delete-button" />}
             {stage === "confirmed" && <button className="primary-button" type="button" onClick={() => { clearComplaintDraftSession(); submission.reset(); dispatch({ type: "start-new" }); setError(""); setSubmissionError(null); }}>{history.anotherIssue}</button>}
           </div>
           {stage === "review" && <p className="submission-notice">{flow.report ? submissionCopy[language].editNotice : submissionCopy[language].notice}</p>}
-          {stage === "review" && submissionError && <p className="error-message" role="alert">{submissionError === "conflict" ? submissionCopy[language].conflict : submissionError === "not-found" ? submissionCopy[language].notFound : flow.report ? submissionCopy[language].updateError : submissionCopy[language].error}</p>}
+          {stage === "review" && (submissionError || submissionErrorMessage) && <p className="error-message" role="alert">{submissionErrorMessage ?? (submissionError === "conflict" ? submissionCopy[language].conflict : submissionError === "not-found" ? submissionCopy[language].notFound : flow.report ? submissionCopy[language].updateError : submissionCopy[language].error)}</p>}
           {stage === "confirmed" && flow.report && <div className="reference-card" aria-label={review.referenceLabel}>
             <span>{review.referenceLabel}</span><code>{flow.report.referenceId}</code>
           </div>}

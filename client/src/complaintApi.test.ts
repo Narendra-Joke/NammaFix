@@ -93,6 +93,16 @@ describe("typed complaint REST API client", () => {
     }
   });
 
+  it("preserves the backend's complaint limit message from the 409 response", async () => {
+    const message = "This is a testing site. Currently, you can create a maximum of 5 complaints per user. To submit another complaint, please delete an existing one first.";
+    const mock = mockFetch(jsonResponse(409, { code: "COMPLAINT_LIMIT", error: message }));
+    await expect(createComplaintApi(mock.fetcher).createComplaint(report)).rejects.toMatchObject({
+      code: "complaint-limit",
+      status: 409,
+      message
+    });
+  });
+
   it("rejects invalid API response data and invalid outgoing report data", async () => {
     const invalidList = mockFetch(jsonResponse(200, [{ ...report, urgency: "urgent" }]));
     await expect(createComplaintApi(invalidList.fetcher).listComplaints()).rejects.toMatchObject({ code: "invalid-response" });
