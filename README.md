@@ -6,6 +6,8 @@
 
 [Open the live NammaFix demo](http://148.100.112.29) · [View the source on GitHub](https://github.com/Narendra-Joke/NammaFix)
 
+> **Microphone access note:** The live hackathon demo uses HTTP. Browser-native speech recognition may require HTTPS and might not work in every browser. You can still submit complaints using text input or an external voice-dictation tool such as Wispr Flow.
+
 NammaFix is a working civic-reporting prototype developed for the **Scaler × Wispr Flow Build for Bharat hackathon**. Residents can describe a local issue in English, Hindi, Kannada or Marathi, review the details identified by the application, and save a report to a shared PostgreSQL-backed demo. The interface supports browser speech recognition where available, along with ordinary typing and compatible dictation tools such as Wispr Flow.
 
 The application is a practical foundation for more accessible civic reporting. Reports saved in NammaFix are **not** submitted to government or municipal systems, and the prototype does not guarantee that an issue will be resolved.
@@ -266,7 +268,7 @@ curl -i http://localhost:3000/api/health
 curl -i http://localhost:3000/api/health/db
 ```
 
-The architecture should report `s390x`. Confirm Compose reports PostgreSQL and backend healthy, the migration service exited successfully, and both health requests return `200`. From another machine, open `http://<server-public-ip>:<APP_PORT>`; the published demo currently uses port `3000` and plain HTTP. Verify that the host firewall permits the chosen application port. PostgreSQL port `5432` is not published publicly.
+The architecture should report `s390x`. Confirm Compose reports PostgreSQL and backend healthy, the migration service exited successfully, and both health requests return `200`. From another machine, open `http://<server-public-ip>:<APP_PORT>`; the published demo currently uses port `80` and plain HTTP. Verify that the host firewall permits the chosen application port. PostgreSQL port `5432` is not published publicly.
 
 ## Local development
 
