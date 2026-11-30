@@ -12,6 +12,46 @@ describe("deterministic multilingual complaint extraction", () => {
     expect(extractComplaint(`There is one ${term} near Jayanagar.`, "en").category).toBe("pothole");
   });
 
+  it.each([
+    ["There are potholes on MG Road.", "pothole", "en"],
+    ["Garbage is piling up", "garbage", "en"], ["No water supply", "water", "en"], ["The streetlight is broken", "streetlight", "en"], ["The drain is blocked", "drainage", "en"],
+    ["कचरा जमा है", "garbage", "hi"], ["पानी की समस्या है", "water", "hi"], ["स्ट्रीट लाइट बंद है", "streetlight", "hi"], ["नाली जाम है", "drainage", "hi"],
+    ["सड़क पर खड्डे हैं", "pothole", "hi"],
+    ["रस्त्यावर खड्डे आहेत", "pothole", "mr"], ["कचरा साचला आहे", "garbage", "mr"], ["पाणीपुरवठा बंद आहे", "water", "mr"], ["रस्त्यावरील दिवा बंद आहे", "streetlight", "mr"], ["गटार तुंबले आहे", "drainage", "mr"],
+    ["ರಸ್ತೆಯಲ್ಲಿ ಗುಂಡಿಗಳು ಇವೆ", "pothole", "kn"], ["ಕಸ ತುಂಬಿದೆ", "garbage", "kn"], ["ನೀರಿನ ಪೂರೈಕೆ ಇಲ್ಲ", "water", "kn"], ["ಬೀದಿ ದೀಪಗಳು", "streetlight", "kn"], ["ಚರಂಡಿ ಮುಚ್ಚಿದೆ", "drainage", "kn"]
+  ] as const)("detects %s as %s for %s", (description, category, language) => {
+    expect(extractComplaint(description, language).category).toBe(category);
+  });
+
+  it.each(["pothole", "potholes", "pot hole", "pot holes", "path hole", "path holes"])("supports singular/plural pothole term %s", (term) => {
+    expect(extractComplaint(`A ${term} is on the road.`, "en").category).toBe("pothole");
+  });
+
+  it.each(["खड्डा", "खड्डे", "खड्डों"])("recognizes Hindi/Marathi pothole form %s", (term) => {
+    expect(extractComplaint(`यहाँ ${term} है`, "hi").category).toBe("pothole");
+  });
+
+  it.each([
+    ["road damage", "road_damage", "en"], ["damaged road", "road_damage", "en"],
+    ["सड़क खराब है", "road_damage", "hi"], ["रास्ता खराब है", "road_damage", "hi"],
+    ["रस्ता खराब आहे", "road_damage", "mr"], ["रस्ता तुटला आहे", "road_damage", "mr"],
+    ["ರಸ್ತೆ ಹಾಳಾಗಿದೆ", "road_damage", "kn"], ["ಕೆಟ್ಟ ರಸ್ತೆ", "road_damage", "kn"]
+  ] as const)("recognizes road damage in %s", (description, category, language) => {
+    expect(extractComplaint(description, language).category).toBe(category);
+  });
+
+  it.each([
+    ["BTM Layout mein garbage problem hai", "garbage", "BTM Layout", "hi"],
+    ["Jayanagar hatra kasa tumbide", "garbage", "Jayanagar", "kn"],
+    ["खड्डे near Whitefield", "pothole", "Whitefield", "mr"],
+    ["Jayanagar hatra khadde ide", "pothole", "Jayanagar", "kn"],
+    ["Jayanagar alli neeru illa", "water", "Jayanagar", "kn"],
+    ["Jayanagar hatra beedi deepa broken", "streetlight", "Jayanagar", "kn"],
+    ["Jayanagar hatra nali jam ide", "drainage", "Jayanagar", "kn"]
+  ] as const)("handles mixed or transliterated text: %s", (description, category, location, language) => {
+    expect(extractComplaint(description, language)).toMatchObject({ category, location });
+  });
+
   it("extracts the named locality ahead of a generic landmark in the voice transcript", () => {
     const result = extractComplaint("hey in my area in Krishnappa Garden there is one path hole in front of my PG", "en");
     expect(result.category).toBe("pothole");
@@ -67,12 +107,27 @@ describe("deterministic multilingual complaint extraction", () => {
   });
 
   it.each([
+    ["BTM Layout मध्ये कचरा जमा आहे", "BTM Layout", "mr"],
+    ["कचरा जमा आहे, Whitefield मध्ये", "Whitefield", "mr"],
+    ["नाली जाम है, जगह जयनगर है", "जयनगर", "hi"],
+    ["Garbage problem is reported in Electronic City", "Electronic City", "en"],
+    ["On 5th Cross, a pothole is causing trouble", "5th Cross", "en"],
+    ["Jayanagarನಲ್ಲಿ ಕಸ ತುಂಬಿದೆ", "Jayanagar", "kn"]
+  ] as const)("extracts named locations across sentence positions: %s", (description, location, language) => {
+    expect(extractComplaint(description, language).location).toBe(location);
+  });
+
+  it.each([
     ["मेरे इलाके में कचरा जमा है।", "hi"],
     ["हमारे इलाके में समस्या है।", "hi"],
     ["ನಮ್ಮ ರಸ್ತೆಯಲ್ಲಿ ಗುಂಡಿ ಇದೆ.", "kn"],
     ["ರಸ್ತೆ ಗುಂಡಿ ಇದೆ.", "kn"],
     ["There is a pothole near my house.", "en"],
-    ["Garbage in my area", "en"]
+    ["Garbage in my area", "en"],
+    ["There is garbage near my home", "en"],
+    ["मेरे घर के पास कचरा जमा है", "hi"],
+    ["कचरा आहे, माझ्या घरी", "mr"],
+    ["ನಮ್ಮ ರಸ್ತೆ ಹತ್ತಿರ ಕಸ ತುಂಬಿದೆ", "kn"]
   ] as const)("does not guess a locality for generic wording: %s", (description, language) => {
     expect(extractComplaint(description, language).location).toBe("");
   });
@@ -125,10 +180,32 @@ describe("deterministic multilingual complaint extraction", () => {
     expect(nextMissingField(result.category, result.location)).toBe("category");
   });
 
+  it("leaves conflicting locality candidates blank for clarification", () => {
+    const result = extractComplaint("Garbage near BTM Layout and broken streetlight in Jayanagar", "en");
+    expect(result.location).toBe("");
+    expect(nextMissingField("garbage", result.location)).toBe("location");
+  });
+
+  it("asks the existing category follow-up when a complaint reports multiple issues", () => {
+    const result = extractComplaint("Garbage is piling up near Jayanagar and the streetlight is broken", "en");
+    expect(result.category).toBeNull();
+    expect(result.location).toBe("Jayanagar");
+    expect(nextMissingField(result.category, result.location)).toBe("category");
+  });
+
   it("uses medium by default and only marks high when a high cue is present", () => {
     expect(extractComplaint("Water supply is unavailable near Indiranagar", "en").urgency).toBe("medium");
     expect(extractComplaint("Minor drain issue near Indiranagar", "en").urgency).toBe("low");
     expect(extractComplaint("Dangerous open drain near Indiranagar", "en").urgency).toBe("high");
+  });
+
+  it.each(["This pothole is not urgent", "This is not an emergency", "The drain is not dangerous"])(
+    "does not promote a negated high urgency cue: %s",
+    (description) => expect(extractComplaint(description, "en").urgency).not.toBe("high")
+  );
+
+  it("keeps the existing low classification for explicitly not urgent", () => {
+    expect(extractComplaint("This pothole is not urgent", "en").urgency).toBe("low");
   });
 });
 
