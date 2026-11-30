@@ -42,9 +42,9 @@ This approach is intended to reduce language and form-entry barriers for residen
 - **Clarification:** missing or ambiguous category and location information is handled by the existing follow-up flow. Multiple detected categories leave the category unresolved so the user can choose; conflicting locality candidates leave location blank.
 - **Review and confirmation:** the review shows the original complaint and editable details. The user may return to edit or explicitly confirm.
 - **Reference and persistence:** after confirmation, the client generates a readable `NMF-YYYYMMDD-XXXXX` reference and saves the report through the authenticated API to PostgreSQL. The success screen shows the saved reference.
-- **Complaint history:** history loads from PostgreSQL and displays report details and the `Saved in NammaFix demo` status. It is shared by users of the evaluator demo account.
+- **Complaint history:** history loads from PostgreSQL and displays report details and the `Saved in NammaFix demo` status. Each account sees only its own reports.
 - **Editing and deletion:** existing reports can be edited and deleted. Deletion requires confirmation and removes the database record on success.
-- **Authentication:** an evaluator login protects complaint endpoints with a signed, expiring HttpOnly session cookie.
+- **Authentication:** individual accounts use signed, expiring HttpOnly session cookies; complaint access is scoped to the signed-in account.
 - **Temporary drafts:** unfinished complaint workflow state is stored in browser `sessionStorage` and restored after refresh. This is not used as saved complaint storage or as an authentication session.
 - **Responsive multilingual UI:** the application interface and login are available in English, Hindi, Kannada and Marathi, with responsive layouts.
 
@@ -69,7 +69,7 @@ The interface offers pothole, road damage, garbage, broken streetlight, water su
 
 ## How NammaFix works
 
-1. The user opens the live demo and signs in with the evaluator account.
+1. A resident opens NammaFix, registers an account (or signs in), and enters the complaint workspace.
 2. The user chooses English, Hindi, Kannada or Marathi for the interface.
 3. The user types a complaint or explicitly starts browser speech recognition. Final recognized speech is appended to the editable complaint text.
 4. The user selects **Find complaint details**. Local rules extract a likely category, location and urgency.
@@ -130,14 +130,15 @@ The npm workspace structure allows the frontend and backend to import the same T
 
 ## API reference
 
-The frontend calls relative `/api` URLs through the Vite proxy during development or through Nginx in the Compose deployment. Complaint endpoints require the evaluator session cookie. Health endpoints are public.
+The frontend calls relative `/api` URLs through the Vite proxy during development or through Nginx in the Compose deployment. Complaint endpoints require the signed-in user's session cookie. Health endpoints are public.
 
 | Method | Endpoint | Authentication | Purpose / response |
 | --- | --- | --- | --- |
 | `GET` | `/api/health` | Public | Application health; `200` with `{ "status": "ok" }`. |
 | `GET` | `/api/health/db` | Public | Database probe; `200` when connected, `503` when unavailable. |
+| `POST` | `/api/auth/register` | Public, rate limited | Creates a normalized unique username and bcrypt password hash; returns `201`, or `400`/`409` for invalid or duplicate details. Registration then requires sign in. |
 | `POST` | `/api/auth/login` | Public | Accepts username and password; sets the session cookie on success, returns `401` for invalid credentials. |
-| `GET` | `/api/auth/me` | Public | Checks the cookie; returns the authenticated demo username or `401`. |
+| `GET` | `/api/auth/me` | Public | Checks the cookie; returns the authenticated user's ID and username or `401`. |
 | `POST` | `/api/auth/logout` | Public | Expires the session cookie. |
 | `POST` | `/api/complaints` | Required | Creates a validated report; `201`, or `409` for a duplicate reference. |
 | `GET` | `/api/complaints` | Required | Lists reports newest first. |
@@ -164,10 +165,13 @@ The complaint body uses the shared `ComplaintReport` shape:
 Example authenticated API use from a local development setup (replace placeholders locally; never put real credentials in this README):
 
 ```sh
-# Log in and save the HttpOnly session cookie in a local cookie jar.
+# Create an account (once), then log in and save the HttpOnly session cookie.
+curl -i -X POST http://localhost:3001/api/auth/register \
+  -H 'Content-Type: application/json' \
+  --data '{"username":"user1","password":"user1","confirmPassword":"user1"}'
 curl -i -c cookies.txt -X POST http://localhost:3001/api/auth/login \
   -H 'Content-Type: application/json' \
-  --data '{"username":"YOUR_DEMO_USERNAME","password":"YOUR_DEMO_PASSWORD"}'
+  --data '{"username":"user1","password":"user1"}'
 
 # List, retrieve, create, update or delete reports using that cookie jar.
 curl -b cookies.txt http://localhost:3001/api/complaints
@@ -176,9 +180,9 @@ curl -b cookies.txt http://localhost:3001/api/complaints/NMF-20261130-ABCDE
 
 ## Authentication and data persistence
 
-The backend uses one shared evaluator username and password configured outside source code. On successful login, it issues an eight-hour signed session token in the `nammafix_demo_session` cookie. The cookie is `HttpOnly`, `SameSite=Strict`, and `Path=/`; the backend adds `Secure` when `NODE_ENV=production`. Logout expires the cookie. The browser client includes credentials on authentication and complaint requests.
+Residents can create an account from Sign Up with a unique username and a password of at least 4 characters. Usernames are trimmed, lowercased and restricted to 3–30 ASCII letters, numbers and underscores. Passwords are hashed with bcrypt before storage. Registration returns a success message, after which the resident signs in. Login issues an eight-hour signed token in the `nammafix_demo_session` cookie. The cookie is `HttpOnly`, `SameSite=Strict`, and `Path=/`; the backend adds `Secure` when `NODE_ENV=production`. Logout expires the cookie. The browser client includes credentials on authentication and complaint requests.
 
-This is a shared hackathon evaluator account, not individual resident accounts. Authenticated users share the same PostgreSQL complaint records and can view, edit or permanently delete those records. Sessions are stateless and expire after eight hours; rotating `SESSION_SECRET` invalidates existing sessions. This is a demo authentication mechanism, not a complete multi-user identity or authorization system.
+Every complaint query is filtered by the user ID in the verified session; the API ignores client-supplied ownership. A different account receives `404` when requesting another user's complaint. Sessions are signed, stateless cookies and expire after eight hours; rotating `SESSION_SECRET` invalidates existing sessions. This prototype does not yet support account recovery, username changes or account deletion.
 
 Confirmed reports and edits are persisted in PostgreSQL. Reference IDs are unique in the database. The current API contract stores report status as `saved_locally`, and history labels it **Saved in NammaFix demo**. No live status tracking is implemented. Unsubmitted drafts are kept temporarily in `sessionStorage`; authenticated identity is checked from the server-issued cookie, not restored from browser storage.
 
@@ -189,11 +193,11 @@ The submitted deployment uses Docker Compose on an IBM LinuxONE Community Cloud 
 Compose defines:
 
 - **`postgres`** — PostgreSQL 16, bound to loopback on the host for local development, with a health check and the named `nammafix-postgres-data` volume.
-- **`migrate`** — a one-shot PostgreSQL client that waits for database health and applies `server/src/db/migrations/001_create_complaints.sql` before the backend starts. The SQL also mounts into the PostgreSQL initialization directory for a new data volume.
+- **`migrate`** — a one-shot backend runner that waits for database health and applies versioned migrations before the backend starts.
 - **`backend`** — Express on the private Compose network at `postgres:5432`, with a health check at `/api/health`.
 - **`frontend`** — Nginx on host port `APP_PORT` (default `3000`); it serves the SPA and proxies `/api` to the backend.
 
-The PostgreSQL service has no public host port. Its named volume persists across ordinary container recreation. The initial migration is idempotent for the current table and index, but this is not a version-tracked general migration framework.
+The PostgreSQL service has no public host port. Its named volume persists across ordinary container recreation. Migrations are version tracked and run transactionally. Any still-unowned legacy complaints are assigned to a reserved `legacy_owner` database user with a random, undisclosed bcrypt password hash. Existing report fields remain unchanged; no evaluator credential is needed for this one-time backfill or for future registration and login.
 
 The current public demo is served over **HTTP** at <http://148.100.112.29>. Compose runs the backend with `NODE_ENV=development`, so the session cookie does not have the `Secure` attribute. This is a temporary hackathon deployment setting, not suitable for production or untrusted networks. A production deployment needs HTTPS, secure cookie configuration, hardened secrets, and a reviewed deployment configuration.
 
@@ -213,7 +217,7 @@ cd NammaFix
 cp .env.example .env
 ```
 
-Edit `.env` before starting Compose. Replace every `CHANGE_ME` placeholder with private values. Set a strong database password and use the same value for `POSTGRES_PASSWORD` and `PGPASSWORD`. Set a private evaluator username and password. Generate a session secret of at least 32 bytes, for example with `openssl rand -hex 32`. Do not commit or share `.env`.
+Edit `.env` before starting Compose. Replace every `CHANGE_ME` placeholder with private values. Set a strong database password and use the same value for `POSTGRES_PASSWORD` and `PGPASSWORD`. Generate a session secret of at least 32 bytes, for example with `openssl rand -hex 32`. Do not commit or share `.env`.
 
 On Windows PowerShell, create the file with:
 
@@ -282,13 +286,13 @@ npm install
 npm run dev
 ```
 
-The frontend runs at <http://localhost:3000> and Vite proxies `/api` to Express at port `3001`. The API can also be reached directly at <http://localhost:3001>. The root dev script builds the shared package before starting the server and frontend watchers. The local `.env` supplies the demo login and host database settings. Without valid demo credentials and a sufficiently long session secret, public health routes still work but authentication and protected complaint features are unavailable.
+The frontend runs at <http://localhost:3000> and Vite proxies `/api` to Express at port `3001`. The API can also be reached directly at <http://localhost:3001`. The root dev script builds the shared package before starting the server and frontend watchers. PostgreSQL must be available because the server applies versioned migrations before listening. `SESSION_SECRET` enables registration and login. No shared evaluator username or password is configured.
 
 To stop local development, stop the npm process with `Ctrl+C` and stop only the database services with `docker compose stop postgres`. Use `docker compose down` when you also want to remove the stopped Compose containers; the named volume remains.
 
 ## Environment variables and API keys
 
-The only environment template is [.env.example](.env.example). Compose requires a configured database password. The backend can start without a `.env` file, but evaluator login requires demo credentials and a valid session secret. No paid OpenAI key, hosted LLM key or other third-party AI key is required; complaint extraction is local and rule based.
+The only environment template is [.env.example](.env.example). Compose requires a configured database password. The backend requires a reachable PostgreSQL database and a valid `SESSION_SECRET` for account authentication. Existing unowned complaint rows are preserved by the migration without evaluator credentials. No paid OpenAI key, hosted LLM key or other third-party AI key is required; complaint extraction is local and rule based.
 
 | Variable | Purpose | Required? | Example or default |
 | --- | --- | --- | --- |
@@ -303,9 +307,7 @@ The only environment template is [.env.example](.env.example). Compose requires 
 | `PGUSER` | Host-process PostgreSQL role | Optional | `nammafix` |
 | `PGPASSWORD` | Host-process PostgreSQL password | Optional for local app start; needed to connect to the configured local DB | Keep equal to `POSTGRES_PASSWORD` |
 | `PGCONNECT_TIMEOUT_MS` | Database connection timeout; server default is `2000` ms, Compose fallback is `5000` ms | Optional | `2000` locally |
-| `DEMO_USERNAME` | Shared evaluator login username | Required for login | Choose a private value |
-| `DEMO_PASSWORD` | Shared evaluator login password | Required for login | Choose a strong private value |
-| `SESSION_SECRET` | HMAC signing secret for evaluator session cookies; at least 32 bytes | Required for login | Generate privately, e.g. `openssl rand -hex 32` |
+| `SESSION_SECRET` | HMAC signing secret for session cookies; at least 32 bytes | Required for authentication | Generate privately, e.g. `openssl rand -hex 32` |
 | `NODE_ENV` | Controls whether the session cookie receives `Secure` | Optional | Compose sets `development`; set `production` only behind HTTPS |
 | `PORT` | Express listen port | Optional | `3001` |
 
@@ -338,7 +340,7 @@ The deployment is hosted on IBM LinuxONE Community Cloud with Ubuntu 24.04 and D
 - Category and location extraction use deterministic language-specific keywords and location cues. Unfamiliar phrasing, unclear names or multiple candidate locations may require clarification.
 - Web Speech API support depends on the browser/device and its recognition service. Microphone permission, language availability and network conditions can affect voice input. Typing remains available.
 - Complaint text is preserved in its entered language; arbitrary offline translation is not implemented.
-- The evaluator account is shared. Authenticated evaluators access the same report database and can edit or delete shared demo data.
+- The public deployment still uses the older shared evaluator build until this local change is separately reviewed and deployed. The current source scopes complaints to individual accounts.
 - The public demo uses HTTP with a development-mode session cookie so it can run without TLS for the hackathon. Do not reuse this deployment configuration for production.
 - The current complaint API accepts the `saved_locally` prototype status. It does not provide live civic-body status or tracking updates.
 
@@ -348,26 +350,20 @@ These are explicit boundaries of the current prototype and provide clear areas f
 
 The following are future proposals, not implemented features.
 
-### Phase 1: Resident accounts and privacy
-
-- Add individual registration and authentication with secure password handling.
-- Scope complaint access and history to the authenticated resident.
-- Review authorization, privacy, retention and operational requirements before opening the service to public users.
-
-### Phase 2: Better multilingual understanding
+### Phase 1: Better multilingual understanding
 
 - Evaluate locally hosted models using a runtime such as Ollama only if hardware and language coverage make it practical.
 - Compare category, location and urgency quality against the current deterministic baseline.
 - Validate structured outputs and retain deterministic extraction as a fallback.
 - Measure model accuracy, memory usage, latency and compatibility on target hardware before selecting a deployment approach.
 
-### Phase 3: Optional evidence and location assistance
+### Phase 2: Optional evidence and location assistance
 
 - Explore secure complaint image uploads and evidence retention.
 - Offer optional, consent-based GPS location assistance alongside the locality described by the resident.
 - Let users review and correct location information and explain how location/evidence data is handled.
 
-### Phase 4: Tracking and civic partnerships
+### Phase 3: Tracking and civic partnerships
 
 - Consider a resident dashboard, notifications, historical reporting and analytics.
 - Investigate official municipal interfaces, authorization, service availability, data-sharing agreements, costs and operating responsibilities.

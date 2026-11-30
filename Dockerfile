@@ -26,6 +26,7 @@ RUN npm ci --omit=dev --workspace=@nammafix/server --workspace=@nammafix/shared 
 
 COPY --from=build /app/server/dist ./server/dist
 COPY --from=build /app/shared/dist ./shared/dist
+COPY --from=build /app/server/src/db/migrations ./server/dist/db/migrations
 
 USER node
 EXPOSE 3001

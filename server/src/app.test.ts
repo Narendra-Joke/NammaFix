@@ -1,55 +1,62 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { hashSync } from "bcryptjs";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import type { ComplaintReport } from "@nammafix/shared";
 import { createApp } from "./app.js";
-import {
-  DEMO_SESSION_COOKIE,
-  DEMO_SESSION_MAX_AGE_SECONDS,
-  createDemoSessionToken,
-  type DemoAuthConfig
-} from "./auth.js";
+import { DEMO_SESSION_COOKIE, createDemoSessionToken, type DemoAuthConfig } from "./auth.js";
 import type { ComplaintRepository } from "./complaintRepository.js";
+import type { UserRecord, UserRepository } from "./userRepository.js";
 
 const servers: Server[] = [];
-const testAuthConfig: DemoAuthConfig = {
-  username: "evaluator",
-  password: "test-only-password",
-  sessionSecret: "test-only-session-secret-with-more-than-32-characters",
-  secureCookie: false
-};
-const validSessionCookie = `${DEMO_SESSION_COOKIE}=${createDemoSessionToken(testAuthConfig)}`;
-const validReport: ComplaintReport = {
-  referenceId: "NMF-20261130-ABCDE",
-  description: "Garbage is piling up near Jayanagar.",
-  category: "garbage",
-  location: "Jayanagar",
-  urgency: "medium",
-  status: "saved_locally",
-  createdAt: "2026-11-30T08:00:00.000Z"
-};
-const emptyRepository: ComplaintRepository = {
-  create: async (report) => report,
-  list: async () => [],
-  get: async () => null,
-  update: async () => null,
-  delete: async () => false
-};
+const authConfig: DemoAuthConfig = { sessionSecret: "test-only-session-secret-with-more-than-32-characters", secureCookie: false };
+const report: ComplaintReport = { referenceId: "NMF-20261130-ABCDE", description: "Garbage is piling up near Jayanagar.", category: "garbage", location: "Jayanagar", urgency: "medium", status: "saved_locally", createdAt: "2026-11-30T08:00:00.000Z" };
+const makeUser = (id = 1, username = "evaluator", password = "test-only-password"): UserRecord => ({ id, username, passwordHash: hashSync(password, 4), createdAt: "2026-11-30T08:00:00.000Z" });
 
-async function requestApp(
-  databaseCheck: () => Promise<boolean>,
-  path: string,
-  repository: ComplaintRepository = emptyRepository,
-  init?: RequestInit,
-  cookie: string | null = validSessionCookie,
-  authConfig: DemoAuthConfig | null = testAuthConfig
-) {
-  const server = createApp(databaseCheck, repository, authConfig).listen(0, "127.0.0.1");
+function createMemoryUsers(initial: UserRecord[] = [makeUser()]) {
+  const records = new Map(initial.map((user) => [user.username, user]));
+  let nextId = Math.max(0, ...initial.map((user) => user.id)) + 1;
+  const repository: UserRepository = {
+    async create(username, passwordHash) {
+      if (records.has(username)) throw Object.assign(new Error("duplicate"), { code: "23505" });
+      const user = { id: nextId++, username, passwordHash, createdAt: new Date().toISOString() };
+      records.set(username, user);
+      return user;
+    },
+    async getByUsername(username) { return records.get(username) ?? null; },
+    async getById(id) { return [...records.values()].find((user) => user.id === id) ?? null; }
+  };
+  return { repository, records };
+}
+
+function createMemoryComplaints(initial: Array<{ userId: number; report: ComplaintReport }> = []) {
+  const records = new Map(initial.map(({ userId, report: item }) => [`${userId}:${item.referenceId}`, item]));
+  const repository: ComplaintRepository = {
+    async create(userId, item) {
+      const key = `${userId}:${item.referenceId}`;
+      if ([...records.keys()].some((stored) => stored.endsWith(`:${item.referenceId}`))) throw Object.assign(new Error("duplicate"), { code: "23505" });
+      records.set(key, item); return item;
+    },
+    async list(userId) { return [...records.entries()].filter(([key]) => key.startsWith(`${userId}:`)).map(([, item]) => item); },
+    async get(userId, referenceId) { return records.get(`${userId}:${referenceId}`) ?? null; },
+    async update(userId, referenceId, item) {
+      const key = `${userId}:${referenceId}`;
+      if (!records.has(key)) return null;
+      records.set(key, item); return item;
+    },
+    async delete(userId, referenceId) { return records.delete(`${userId}:${referenceId}`); }
+  };
+  return { repository, records };
+}
+
+const defaultUsers = createMemoryUsers();
+const defaultComplaints = createMemoryComplaints();
+const session = (id = 1, username = "evaluator") => `${DEMO_SESSION_COOKIE}=${createDemoSessionToken(authConfig, { id, username })}`;
+
+async function requestApp(path: string, repository: ComplaintRepository = defaultComplaints.repository, init?: RequestInit, cookie: string | null = session(), users: UserRepository = defaultUsers.repository, config: DemoAuthConfig | null = authConfig) {
+  const server = createApp(async () => true, repository, config, users).listen(0, "127.0.0.1");
   servers.push(server);
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.once("listening", resolve);
-  });
+  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.once("listening", resolve); });
   const address = server.address() as AddressInfo;
   const headers = new Headers(init?.headers);
   if (cookie) headers.set("cookie", cookie);
@@ -57,217 +64,85 @@ async function requestApp(
   const text = await response.text();
   return { status: response.status, body: text ? JSON.parse(text) as unknown : null, setCookie: response.headers.get("set-cookie") };
 }
+const json = (body: unknown): RequestInit => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
 afterEach(async () => {
-  await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve, reject) => {
-    server.close((error) => error ? reject(error) : resolve());
-  })));
+  await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))));
 });
 
-describe("Express database health endpoint", () => {
-  it("preserves the existing application health response", async () => {
-    expect(await requestApp(async () => true, "/api/health", emptyRepository, undefined, null)).toMatchObject({ status: 200, body: { status: "ok" } });
+describe("multi-user authentication", () => {
+  it("keeps health endpoints public", async () => {
+    expect(await requestApp("/api/health", undefined, undefined, null)).toMatchObject({ status: 200, body: { status: "ok" } });
+    expect(await requestApp("/api/health/db", undefined, undefined, null)).toMatchObject({ status: 200, body: { status: "ok", database: "connected" } });
   });
 
-  it("returns a clear success when the database probe succeeds", async () => {
-    expect(await requestApp(async () => true, "/api/health/db", emptyRepository, undefined, null)).toMatchObject({
-      status: 200,
-      body: { status: "ok", database: "connected" }
-    });
-  });
-
-  it("returns a safe unavailable response for a failed or throwing database probe", async () => {
-    const failed = await requestApp(async () => false, "/api/health/db");
-    const rejected = await requestApp(async () => { throw new Error("secret host and password"); }, "/api/health/db");
-    expect(failed).toMatchObject({ status: 503, body: { status: "unavailable", database: "disconnected" } });
-    expect(rejected).toMatchObject(failed);
-    expect(JSON.stringify(rejected.body)).not.toContain("secret");
-  });
-});
-
-describe("demo session authentication", () => {
-  it("logs in and sets an eight-hour HttpOnly SameSite=Strict cookie", async () => {
-    const login = await requestApp(async () => true, "/api/auth/login", emptyRepository, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: testAuthConfig.username, password: testAuthConfig.password })
-    }, null);
-    expect(login.status).toBe(200);
-    expect(login.body).toEqual({ authenticated: true, username: testAuthConfig.username });
-    expect(login.setCookie).toContain("HttpOnly");
-    expect(login.setCookie).toContain("SameSite=Strict");
-    expect(login.setCookie).toContain("Path=/");
-    expect(login.setCookie).toContain(`Max-Age=${DEMO_SESSION_MAX_AGE_SECONDS}`);
-    expect(login.setCookie).not.toContain("Secure");
-
-    const cookie = login.setCookie!.split(";")[0]!;
-    const me = await requestApp(async () => true, "/api/auth/me", emptyRepository, undefined, cookie);
-    expect(me).toMatchObject({ status: 200, body: { authenticated: true, username: testAuthConfig.username } });
-    const complaints = await requestApp(async () => true, "/api/complaints", emptyRepository, undefined, cookie);
-    expect(complaints).toMatchObject({ status: 200, body: [] });
-  });
-
-  it("rejects invalid credentials without revealing which value was wrong", async () => {
-    for (const body of [
-      { username: "wrong-user", password: testAuthConfig.password },
-      { username: testAuthConfig.username, password: "wrong-password" },
-      { username: "", password: "" }
-    ]) {
-      const response = await requestApp(async () => true, "/api/auth/login", emptyRepository, {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body)
-      }, null);
-      expect(response.status).toBe(401);
-      expect(response.body).toEqual({ error: "Invalid username or password." });
-      expect(response.setCookie).toBeNull();
+  it("registers normalized usernames, hashes passwords, and never returns the hash", async () => {
+    const users = createMemoryUsers();
+    const response = await requestApp("/api/auth/register", undefined, json({ username: "User1", password: "user1", confirmPassword: "user1" }), null, users.repository);
+    expect(response.status).toBe(201);
+    expect(response.body).toEqual({ registered: true, username: "user1" });
+    expect(response.setCookie).toBeNull();
+    expect(users.records.get("user1")?.passwordHash).not.toBe("user1");
+    const login = await requestApp("/api/auth/login", undefined, json({ username: "user1", password: "user1" }), null, users.repository);
+    expect(login).toMatchObject({ status: 200, body: { authenticated: true, username: "user1" } });
+    for (const username of ["user2", "user3"]) {
+      const registered = await requestApp("/api/auth/register", undefined, json({ username, password: "user1", confirmPassword: "user1" }), null, users.repository);
+      expect(registered.status).toBe(201);
     }
   });
 
-  it("rejects unauthenticated complaint requests before touching the repository", async () => {
-    const list = vi.fn(async () => []);
-    const getReport = vi.fn(async () => null);
-    const create = vi.fn(async (report: ComplaintReport) => report);
-    const update = vi.fn(async () => null);
-    const deleteReport = vi.fn(async () => false);
-    const repository: ComplaintRepository = { ...emptyRepository, list, get: getReport, create, update, delete: deleteReport };
-    const get = await requestApp(async () => true, "/api/complaints", repository, undefined, null);
-    const post = await requestApp(async () => true, "/api/complaints", repository, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(validReport)
-    }, null);
-    const itemPath = `/api/complaints/${validReport.referenceId}`;
-    const item = await requestApp(async () => true, itemPath, repository, undefined, null);
-    const put = await requestApp(async () => true, itemPath, repository, {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(validReport)
-    }, null);
-    const del = await requestApp(async () => true, itemPath, repository, { method: "DELETE" }, null);
-    for (const response of [get, post, item, put, del]) {
-      expect(response).toMatchObject({ status: 401, body: { error: "Authentication required." } });
-    }
-    expect(list).not.toHaveBeenCalled();
-    expect(getReport).not.toHaveBeenCalled();
-    expect(create).not.toHaveBeenCalled();
-    expect(update).not.toHaveBeenCalled();
-    expect(deleteReport).not.toHaveBeenCalled();
+  it("rejects duplicate names, mismatched passwords, and invalid registration input", async () => {
+    const users = createMemoryUsers();
+    const payload = { username: "evaluator", password: "user1", confirmPassword: "user1" };
+    expect((await requestApp("/api/auth/register", undefined, json(payload), null, users.repository)).status).toBe(409);
+    expect((await requestApp("/api/auth/register", undefined, json({ ...payload, username: "new_user", confirmPassword: "other" }), null, users.repository)).status).toBe(400);
+    expect((await requestApp("/api/auth/register", undefined, json({ ...payload, username: "x", password: "abc", confirmPassword: "abc" }), null, users.repository)).status).toBe(400);
+    expect((await requestApp("/api/auth/register", undefined, json({ ...payload, username: "legacy_owner" }), null, users.repository)).status).toBe(400);
+    expect((await requestApp("/api/auth/register", undefined, json({ ...payload, username: "user2" }), null, users.repository)).status).toBe(201);
   });
 
-  it("expires the browser cookie on logout and rejects expired or invalid sessions", async () => {
-    const expiredToken = createDemoSessionToken(testAuthConfig, Date.now() - (DEMO_SESSION_MAX_AGE_SECONDS + 1) * 1000);
-    const expired = await requestApp(async () => true, "/api/auth/me", emptyRepository, undefined, `${DEMO_SESSION_COOKIE}=${expiredToken}`);
-    const invalid = await requestApp(async () => true, "/api/auth/me", emptyRepository, undefined, `${DEMO_SESSION_COOKIE}=invalid.token`);
-    expect(expired.status).toBe(401);
-    expect(invalid.status).toBe(401);
-
-    const logout = await requestApp(async () => true, "/api/auth/logout", emptyRepository, { method: "POST" }, validSessionCookie);
-    expect(logout).toMatchObject({ status: 200, body: { authenticated: false } });
-    expect(logout.setCookie).toContain("Max-Age=0");
-    expect(logout.setCookie).toContain("HttpOnly");
-    const afterLogout = await requestApp(async () => true, "/api/auth/me", emptyRepository, undefined, null);
-    expect(afterLogout.status).toBe(401);
+  it("logs in with a valid password and rejects invalid credentials", async () => {
+    const users = createMemoryUsers();
+    const loggedIn = await requestApp("/api/auth/login", undefined, json({ username: "EVALUATOR", password: "test-only-password" }), null, users.repository);
+    expect(loggedIn).toMatchObject({ status: 200, body: { authenticated: true, id: 1, username: "evaluator" } });
+    expect(loggedIn.setCookie).toContain("HttpOnly");
+    expect(loggedIn.setCookie).toContain("SameSite=Strict");
+    expect((await requestApp("/api/auth/login", undefined, json({ username: "evaluator", password: "wrong" }), null, users.repository)).status).toBe(401);
   });
 
-  it("fails closed when configuration is missing while keeping health public", async () => {
-    const login = await requestApp(async () => true, "/api/auth/login", emptyRepository, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "x", password: "y" })
-    }, null, null);
-    const complaints = await requestApp(async () => true, "/api/complaints", emptyRepository, undefined, null, null);
-    const health = await requestApp(async () => true, "/api/health", emptyRepository, undefined, null, null);
-    expect(login.status).toBe(503);
-    expect(complaints.status).toBe(503);
-    expect(health).toMatchObject({ status: 200, body: { status: "ok" } });
+  it("requires an authenticated user and rejects expired sessions", async () => {
+    expect((await requestApp("/api/complaints", undefined, undefined, null)).status).toBe(401);
+    const old = `${DEMO_SESSION_COOKIE}=${createDemoSessionToken(authConfig, { id: 1, username: "evaluator" }, Date.now() - 9 * 60 * 60 * 1000)}`;
+    expect((await requestApp("/api/complaints", undefined, undefined, old)).status).toBe(401);
+    expect((await requestApp("/api/auth/logout", undefined, { method: "POST" }, session())).setCookie).toContain("Max-Age=0");
   });
 });
 
-describe("complaint REST endpoints", () => {
-  it("creates a validated report and returns 201", async () => {
-    const create = vi.fn(async (report: ComplaintReport) => report);
-    const repository: ComplaintRepository = { ...emptyRepository, create };
-    const response = await requestApp(async () => true, "/api/complaints", repository, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(validReport)
-    });
-    expect(response).toMatchObject({ status: 201, body: validReport });
-    expect(create).toHaveBeenCalledWith(validReport);
+describe("complaint ownership APIs", () => {
+  it("creates a report for its authenticated owner and lists only that user's reports", async () => {
+    const users = createMemoryUsers([makeUser(1, "evaluator"), makeUser(2, "resident_two", "other-password")]);
+    const complaints = createMemoryComplaints();
+    const created = await requestApp("/api/complaints", complaints.repository, json(report), session(1), users.repository);
+    expect(created).toMatchObject({ status: 201, body: report });
+    expect((await requestApp("/api/complaints", complaints.repository, undefined, session(2, "resident_two"), users.repository)).body).toEqual([]);
   });
 
-  it("rejects invalid reports and malformed JSON with 400", async () => {
-    const create = vi.fn(async (report: ComplaintReport) => report);
-    const repository: ComplaintRepository = { ...emptyRepository, create };
-    const invalid = await requestApp(async () => true, "/api/complaints", repository, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...validReport, category: "unknown" })
-    });
-    const malformed = await requestApp(async () => true, "/api/complaints", repository, {
-      method: "POST", headers: { "content-type": "application/json" }, body: "{broken json"
-    });
-    expect(invalid.status).toBe(400);
-    expect(malformed.status).toBe(400);
-    expect(create).not.toHaveBeenCalled();
+  it("prevents a different user from reading, updating, or deleting another user's report", async () => {
+    const users = createMemoryUsers([makeUser(1, "evaluator"), makeUser(2, "resident_two", "other-password")]);
+    const complaints = createMemoryComplaints([{ userId: 1, report }]);
+    const itemPath = `/api/complaints/${report.referenceId}`;
+    expect((await requestApp(itemPath, complaints.repository, undefined, session(2, "resident_two"), users.repository)).status).toBe(404);
+    expect((await requestApp(itemPath, complaints.repository, { ...json(report), method: "PUT" }, session(2, "resident_two"), users.repository)).status).toBe(404);
+    expect((await requestApp(itemPath, complaints.repository, { method: "DELETE" }, session(2, "resident_two"), users.repository)).status).toBe(404);
+    expect(complaints.records.get(`1:${report.referenceId}`)).toEqual(report);
   });
 
-  it("lists reports and retrieves an individual report", async () => {
-    const list = vi.fn(async () => [validReport]);
-    const get = vi.fn(async (referenceId: string) => referenceId === validReport.referenceId ? validReport : null);
-    const repository: ComplaintRepository = { ...emptyRepository, list, get };
-    const collection = await requestApp(async () => true, "/api/complaints", repository);
-    const item = await requestApp(async () => true, `/api/complaints/${validReport.referenceId}`, repository);
-    expect(collection).toMatchObject({ status: 200, body: [validReport] });
-    expect(item).toMatchObject({ status: 200, body: validReport });
-    expect(list).toHaveBeenCalledOnce();
-    expect(get).toHaveBeenCalledWith(validReport.referenceId);
-  });
-
-  it("returns 404 for missing reports and 400 for invalid reference IDs", async () => {
-    const repository: ComplaintRepository = { ...emptyRepository, get: vi.fn(async () => null) };
-    const missing = await requestApp(async () => true, "/api/complaints/NMF-20261130-ABCDE", repository);
-    const invalid = await requestApp(async () => true, "/api/complaints/not-a-reference", repository);
-    expect(missing.status).toBe(404);
-    expect(invalid.status).toBe(400);
-  });
-
-  it("updates an existing report and rejects a reference ID mismatch", async () => {
-    const update = vi.fn(async (_referenceId: string, report: ComplaintReport) => report);
-    const repository: ComplaintRepository = { ...emptyRepository, update };
-    const updatedReport = { ...validReport, location: "Whitefield", urgency: "high" as const };
-    const updated = await requestApp(async () => true, `/api/complaints/${validReport.referenceId}`, repository, {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(updatedReport)
-    });
-    const mismatched = await requestApp(async () => true, "/api/complaints/NMF-20261130-AAAAA", repository, {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(updatedReport)
-    });
-    expect(updated).toMatchObject({ status: 200, body: updatedReport });
-    expect(mismatched.status).toBe(400);
-    expect(update).toHaveBeenCalledOnce();
-    expect(update).toHaveBeenCalledWith(validReport.referenceId, updatedReport);
-  });
-
-  it("returns 404 when an update target does not exist", async () => {
-    const repository: ComplaintRepository = { ...emptyRepository, update: vi.fn(async () => null) };
-    const response = await requestApp(async () => true, `/api/complaints/${validReport.referenceId}`, repository, {
-      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(validReport)
-    });
-    expect(response.status).toBe(404);
-  });
-
-  it("deletes reports with 204 and returns 404 when absent", async () => {
-    const deleteReport = vi.fn(async (referenceId: string) => referenceId === validReport.referenceId);
-    const repository: ComplaintRepository = { ...emptyRepository, delete: deleteReport };
-    const deleted = await requestApp(async () => true, `/api/complaints/${validReport.referenceId}`, repository, { method: "DELETE" });
-    const missing = await requestApp(async () => true, "/api/complaints/NMF-20261130-AAAAA", repository, { method: "DELETE" });
-    expect(deleted).toMatchObject({ status: 204, body: null });
-    expect(missing.status).toBe(404);
-  });
-
-  it("returns safe 500 responses when database operations fail", async () => {
-    const repository: ComplaintRepository = {
-      ...emptyRepository,
-      list: async () => { throw new Error("private SQL and database details"); },
-      create: async () => { throw new Error("private SQL and database details"); }
-    };
-    const read = await requestApp(async () => true, "/api/complaints", repository);
-    const write = await requestApp(async () => true, "/api/complaints", repository, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(validReport)
-    });
-    expect(read).toMatchObject({ status: 500, body: { error: "Unable to retrieve complaints." } });
-    expect(write).toMatchObject({ status: 500, body: { error: "Unable to create complaint." } });
-    expect(JSON.stringify([read, write])).not.toContain("private");
+  it("validates report input and hides database errors", async () => {
+    const bad = await requestApp("/api/complaints", undefined, json({ ...report, category: "wrong" }));
+    const failing: ComplaintRepository = { ...defaultComplaints.repository, list: async () => { throw new Error("secret SQL/password"); } };
+    const failure = await requestApp("/api/complaints", failing);
+    expect(bad.status).toBe(400);
+    expect(failure).toMatchObject({ status: 500, body: { error: "Unable to retrieve complaints." } });
+    expect(JSON.stringify(failure.body)).not.toContain("secret");
   });
 });

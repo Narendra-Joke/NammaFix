@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createAuthClient } from "./authClient.js";
 
-const sessionBody = { authenticated: true, username: "evaluator" };
+const sessionBody = { authenticated: true, id: 1, username: "evaluator" };
 
 function createFetchMock(status: number, body: unknown) {
   const calls: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
@@ -16,7 +16,7 @@ describe("frontend evaluator authentication API", () => {
   it("restores an existing authenticated session with credentials included", async () => {
     const mock = createFetchMock(200, sessionBody);
     const session = await createAuthClient(mock.fetcher).currentSession();
-    expect(session).toEqual({ username: "evaluator" });
+    expect(session).toEqual({ id: 1, username: "evaluator" });
     expect(mock.calls[0]?.input).toBe("/api/auth/me");
     expect(mock.calls[0]?.init).toMatchObject({ method: "GET", credentials: "include" });
   });
@@ -29,7 +29,7 @@ describe("frontend evaluator authentication API", () => {
   it("sends login credentials in the request and includes cookie credentials", async () => {
     const mock = createFetchMock(200, sessionBody);
     const session = await createAuthClient(mock.fetcher).login("evaluator", "not-hardcoded-here");
-    expect(session).toEqual({ username: "evaluator" });
+    expect(session).toEqual({ id: 1, username: "evaluator" });
     expect(mock.calls[0]?.input).toBe("/api/auth/login");
     expect(mock.calls[0]?.init).toMatchObject({
       method: "POST",
@@ -52,5 +52,14 @@ describe("frontend evaluator authentication API", () => {
     await expect(createAuthClient(mock.fetcher).logout()).resolves.toBeUndefined();
     expect(mock.calls[0]?.input).toBe("/api/auth/logout");
     expect(mock.calls[0]?.init).toMatchObject({ method: "POST", credentials: "include" });
+  });
+
+  it("registers through the shared API without signing the user in and handles duplicate names", async () => {
+    const mock = createFetchMock(201, { registered: true, username: "new_resident" });
+    await expect(createAuthClient(mock.fetcher).register("new_resident", "a-long-password", "a-long-password")).resolves.toBeUndefined();
+    expect(mock.calls[0]?.input).toBe("/api/auth/register");
+    expect(mock.calls[0]?.init).toMatchObject({ credentials: "include", method: "POST" });
+    const duplicate = createFetchMock(409, { error: "taken" });
+    await expect(createAuthClient(duplicate.fetcher).register("new_resident", "a-long-password", "a-long-password")).rejects.toMatchObject({ code: "username-taken" });
   });
 });

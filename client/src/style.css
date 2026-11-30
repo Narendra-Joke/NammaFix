@@ -117,6 +117,9 @@ textarea::placeholder, input::placeholder { color: #829189; }
 .auth-submit { width: 100%; margin-top: 24px; }
 .auth-error { margin: 0 0 14px; padding: 11px 13px; border-radius: 10px; background: #fff1ef; line-height: 1.45; }
 .auth-retry { width: 100%; margin-top: 12px; }
+.auth-mode-toggle { width: 100%; margin-top: 12px; }
+.session-user { margin-left: auto; color: #587067; font-size: .9rem; }
+.session-user strong { color: #183d2c; }
 .auth-progress { display: flex; align-items: center; gap: 11px; min-height: 52px; color: #426358; font-weight: 650; }
 .auth-spinner { width: 19px; height: 19px; flex: 0 0 auto; border: 2px solid #d5e4da; border-top-color: #16765b; border-radius: 50%; animation: auth-spin .8s linear infinite; }
 .signout-button { min-height: 40px; margin-left: auto; padding: 8px 12px; white-space: nowrap; }

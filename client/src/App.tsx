@@ -113,6 +113,7 @@ type HealthState = "checking" | "ok" | "unavailable";
 
 interface ComplaintApplicationProps {
   initialLanguage: Language;
+  username: string;
   onLanguageChange: (language: Language) => void;
   onLogout: () => void;
   onSessionExpired: () => void;
@@ -120,7 +121,7 @@ interface ComplaintApplicationProps {
   logoutError: AuthErrorCode | null;
 }
 
-function ComplaintApplication({ initialLanguage, onLanguageChange, onLogout, onSessionExpired, logoutPending, logoutError }: ComplaintApplicationProps) {
+function ComplaintApplication({ initialLanguage, username, onLanguageChange, onLogout, onSessionExpired, logoutPending, logoutError }: ComplaintApplicationProps) {
   const [health, setHealth] = useState<HealthState>("checking");
   const [flow, dispatch] = useReducer(complaintFlowReducer, initialLanguage, initializeComplaintFlow);
   const [historyState, historyDispatch] = useReducer(complaintHistoryReducer, initialComplaintHistoryState);
@@ -393,6 +394,7 @@ function ComplaintApplication({ initialLanguage, onLanguageChange, onLogout, onS
             <option value="en">English</option><option value="hi">हिन्दी</option><option value="kn">ಕನ್ನಡ</option><option value="mr">मराठी</option>
           </select>
         </label>
+        <span className="session-user">{authCopy[language].signedInAs} <strong>{username}</strong></span>
         <button className="secondary-button signout-button" type="button" onClick={onLogout} disabled={logoutPending}>
           {logoutPending ? authCopy[language].loggingOut : authCopy[language].logout}
         </button>
@@ -557,6 +559,20 @@ export default function App() {
     }
   }
 
+  async function register(username: string, password: string, confirmPassword: string) {
+    if (operationLock.current) return;
+    operationLock.current = true;
+    dispatch({ type: "register-start" });
+    try {
+      await client.register(username, password, confirmPassword);
+      dispatch({ type: "register-succeeded" });
+    } catch (error) {
+      dispatch({ type: "register-failed", error: authErrorCode(error) });
+    } finally {
+      operationLock.current = false;
+    }
+  }
+
   async function logout() {
     if (operationLock.current) return;
     operationLock.current = true;
@@ -574,6 +590,7 @@ export default function App() {
   if (auth.status === "authenticated") {
     return <ComplaintApplication
       initialLanguage={language}
+      username={auth.session!.username}
       onLanguageChange={setLanguage}
       onLogout={() => { void logout(); }}
       onSessionExpired={sessionExpired}
@@ -585,10 +602,13 @@ export default function App() {
   return <LoginScreen
     language={language}
     checking={auth.status === "checking"}
-    pending={auth.operation === "login"}
+    pending={auth.operation === "login" || auth.operation === "register"}
+    notice={auth.notice}
     error={auth.error}
     onLanguageChange={setLanguage}
     onSubmit={(username, password) => { void login(username, password); }}
+    onRegister={(username, password, confirmPassword) => { void register(username, password, confirmPassword); }}
+    onModeChange={() => dispatch({ type: "check-anonymous" })}
     onRetry={() => { void checkSessionAgain(); }}
   />;
 }

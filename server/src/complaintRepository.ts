@@ -5,11 +5,11 @@ import {
 import { databasePool } from "./db.js";
 
 export interface ComplaintRepository {
-  create(report: ComplaintReport): Promise<ComplaintReport>;
-  list(): Promise<ComplaintReport[]>;
-  get(referenceId: string): Promise<ComplaintReport | null>;
-  update(referenceId: string, report: ComplaintReport): Promise<ComplaintReport | null>;
-  delete(referenceId: string): Promise<boolean>;
+  create(userId: number, report: ComplaintReport): Promise<ComplaintReport>;
+  list(userId: number): Promise<ComplaintReport[]>;
+  get(userId: number, referenceId: string): Promise<ComplaintReport | null>;
+  update(userId: number, referenceId: string, report: ComplaintReport): Promise<ComplaintReport | null>;
+  delete(userId: number, referenceId: string): Promise<boolean>;
 }
 
 export interface ComplaintDbRow extends Record<string, unknown> {
@@ -57,46 +57,46 @@ function toComplaintReport(row: ComplaintDbRow): ComplaintReport {
 export class PostgresComplaintRepository implements ComplaintRepository {
   constructor(private readonly database: ComplaintSqlExecutor = databasePool) {}
 
-  async create(report: ComplaintReport): Promise<ComplaintReport> {
+  async create(userId: number, report: ComplaintReport): Promise<ComplaintReport> {
     const result = await this.database.query(
-      `INSERT INTO complaints (reference_id, description, category, location, urgency, status, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz)
+      `INSERT INTO complaints (user_id, reference_id, description, category, location, urgency, status, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)
        RETURNING ${REPORT_COLUMNS}`,
-      [report.referenceId, report.description, report.category, report.location, report.urgency, report.status, report.createdAt]
+      [userId, report.referenceId, report.description, report.category, report.location, report.urgency, report.status, report.createdAt]
     );
     return toComplaintReport(result.rows[0]!);
   }
 
-  async list(): Promise<ComplaintReport[]> {
+  async list(userId: number): Promise<ComplaintReport[]> {
     const result = await this.database.query(
-      `SELECT ${REPORT_COLUMNS} FROM complaints ORDER BY created_at DESC, id DESC`
+      `SELECT ${REPORT_COLUMNS} FROM complaints WHERE user_id = $1 ORDER BY created_at DESC, id DESC`, [userId]
     );
     return result.rows.map(toComplaintReport);
   }
 
-  async get(referenceId: string): Promise<ComplaintReport | null> {
+  async get(userId: number, referenceId: string): Promise<ComplaintReport | null> {
     const result = await this.database.query(
-      `SELECT ${REPORT_COLUMNS} FROM complaints WHERE reference_id = $1 LIMIT 1`,
-      [referenceId]
+      `SELECT ${REPORT_COLUMNS} FROM complaints WHERE user_id = $1 AND reference_id = $2 LIMIT 1`,
+      [userId, referenceId]
     );
     return result.rows[0] ? toComplaintReport(result.rows[0]) : null;
   }
 
-  async update(referenceId: string, report: ComplaintReport): Promise<ComplaintReport | null> {
+  async update(userId: number, referenceId: string, report: ComplaintReport): Promise<ComplaintReport | null> {
     const result = await this.database.query(
       `UPDATE complaints
        SET description = $1, category = $2, location = $3, urgency = $4, status = $5, updated_at = CURRENT_TIMESTAMP
-       WHERE reference_id = $6
+       WHERE user_id = $6 AND reference_id = $7
        RETURNING ${REPORT_COLUMNS}`,
-      [report.description, report.category, report.location, report.urgency, report.status, referenceId]
+      [report.description, report.category, report.location, report.urgency, report.status, userId, referenceId]
     );
     return result.rows[0] ? toComplaintReport(result.rows[0]) : null;
   }
 
-  async delete(referenceId: string): Promise<boolean> {
+  async delete(userId: number, referenceId: string): Promise<boolean> {
     const result = await this.database.query(
-      "DELETE FROM complaints WHERE reference_id = $1 RETURNING id",
-      [referenceId]
+      "DELETE FROM complaints WHERE user_id = $1 AND reference_id = $2 RETURNING id",
+      [userId, referenceId]
     );
     return (result.rowCount ?? result.rows.length) > 0;
   }

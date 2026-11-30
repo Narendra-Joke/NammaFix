@@ -15,3 +15,18 @@ export const complaintReportSchema = complaintDraftSchema.extend({
   status: z.literal("saved_locally")
 });
 export const healthResponseSchema = z.object({ status: z.literal("ok") });
+export const legacyOwnerUsername = "legacy_owner";
+export const usernameSchema = z.string().trim().toLowerCase()
+  .regex(/^[a-z0-9_]{3,30}$/)
+  .refine((username) => username !== legacyOwnerUsername, "This username is reserved.");
+export const registerRequestSchema = z.object({
+  username: usernameSchema,
+  password: z.string().min(4).max(72),
+  confirmPassword: z.string().min(1).max(72)
+}).strict().refine((value) => value.password === value.confirmPassword, { path: ["confirmPassword"], message: "Passwords do not match." });
+export const loginRequestSchema = z.object({
+  username: usernameSchema,
+  password: z.string().min(1).max(1024)
+}).strict();
+export const authSessionSchema = z.object({ authenticated: z.literal(true), id: z.number().int().positive(), username: usernameSchema });
+export const registrationResponseSchema = z.object({ registered: z.literal(true), username: usernameSchema });

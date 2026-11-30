@@ -27,3 +27,24 @@ export type MissingComplaintField = "category" | "location";
 export interface HealthResponse {
   status: "ok";
 }
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  createdAt: string;
+}
+
+export interface AuthSession extends Pick<AuthUser, "id" | "username"> {}
+export interface AuthSessionResponse extends AuthSession { authenticated: true; }
+export interface RegistrationResponse { registered: true; username: string; }
+
+export interface RegisterRequest {
+  username: string;
+  password: string;
+  confirmPassword: string;
+}
+
+export interface LoginRequest {
+  username: string;
+  password: string;
+}

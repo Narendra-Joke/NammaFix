@@ -64,7 +64,7 @@ describe("database complaint history loading", () => {
   it("identifies an expired authenticated session so App can return to login", async () => {
     const result = await loadComplaintHistory(async () => { throw new ComplaintApiError("unauthorized", 401); });
     expect(result).toEqual({ status: "unauthorized" });
-    const authenticated = authFlowReducer(initialAuthState, { type: "check-authenticated", session: { username: "evaluator" } });
+    const authenticated = authFlowReducer(initialAuthState, { type: "check-authenticated", session: { id: 1, username: "evaluator" } });
     expect(authFlowReducer(authenticated, { type: "check-anonymous" }).status).toBe("anonymous");
   });
 });

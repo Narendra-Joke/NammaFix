@@ -1,8 +1,8 @@
-export type AuthErrorCode = "credentials" | "network" | "unavailable" | "invalid-response" | "logout";
+import { authSessionSchema, registrationResponseSchema, type AuthSession } from "@nammafix/shared";
 
-export interface AuthSession {
-  username: string;
-}
+export type AuthErrorCode = "credentials" | "network" | "unavailable" | "invalid-response" | "logout" | "username-taken" | "rate-limited" | "registration";
+
+export type { AuthSession } from "@nammafix/shared";
 
 export class AuthClientError extends Error {
   constructor(readonly code: AuthErrorCode) {
@@ -10,7 +10,6 @@ export class AuthClientError extends Error {
     this.name = "AuthClientError";
   }
 }
-
 type FetchLike = typeof fetch;
 
 async function readJson(response: Response): Promise<unknown> {
@@ -21,15 +20,14 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
-function isAuthenticatedBody(value: unknown): value is { authenticated: true; username: string } {
-  return Boolean(value && typeof value === "object"
-    && (value as { authenticated?: unknown }).authenticated === true
-    && typeof (value as { username?: unknown }).username === "string"
-    && (value as { username: string }).username.length > 0);
-}
-
 function serverErrorCode(status: number): AuthErrorCode {
   return status >= 500 ? "unavailable" : "invalid-response";
+}
+
+function errorForStatus(status: number, registration = false): AuthErrorCode {
+  if (status === 409) return "username-taken";
+  if (status === 429) return "rate-limited";
+  return status >= 500 ? "unavailable" : registration ? "registration" : "invalid-response";
 }
 
 export function createAuthClient(fetcher: FetchLike = fetch) {
@@ -44,8 +42,9 @@ export function createAuthClient(fetcher: FetchLike = fetch) {
       if (response.status === 401) return null;
       if (!response.ok) throw new AuthClientError(serverErrorCode(response.status));
       const body = await readJson(response);
-      if (!isAuthenticatedBody(body)) throw new AuthClientError("invalid-response");
-      return { username: body.username };
+      const parsed = authSessionSchema.safeParse(body);
+      if (!parsed.success) throw new AuthClientError("invalid-response");
+      return { id: parsed.data.id, username: parsed.data.username };
     },
 
     async login(username: string, password: string): Promise<AuthSession> {
@@ -63,8 +62,26 @@ export function createAuthClient(fetcher: FetchLike = fetch) {
       if (response.status === 401) throw new AuthClientError("credentials");
       if (!response.ok) throw new AuthClientError(serverErrorCode(response.status));
       const body = await readJson(response);
-      if (!isAuthenticatedBody(body)) throw new AuthClientError("invalid-response");
-      return { username: body.username };
+      const parsed = authSessionSchema.safeParse(body);
+      if (!parsed.success) throw new AuthClientError("invalid-response");
+      return { id: parsed.data.id, username: parsed.data.username };
+    },
+
+    async register(username: string, password: string, confirmPassword: string): Promise<void> {
+      let response: Response;
+      try {
+        response = await fetcher("/api/auth/register", {
+          method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password, confirmPassword })
+        });
+      } catch { throw new AuthClientError("network"); }
+      if (response.status === 409 || response.status === 429 || response.status >= 500) throw new AuthClientError(errorForStatus(response.status, true));
+      if (!response.ok) throw new AuthClientError("registration");
+      const body = await readJson(response);
+      const parsed = registrationResponseSchema.safeParse(body);
+      if (!parsed.success || parsed.data.username !== username.trim().toLowerCase()) {
+        throw new AuthClientError("invalid-response");
+      }
     },
 
     async logout(): Promise<void> {
