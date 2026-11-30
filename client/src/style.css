@@ -64,6 +64,19 @@ textarea::placeholder, input::placeholder { color: #829189; }
 .history-item-heading code { color: #145e47; font-size: 1rem; font-weight: 800; letter-spacing: .04em; overflow-wrap: anywhere; }
 .history-item-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .history-edit-button { min-height: 38px; padding: 8px 12px; font-size: .82rem; }
+.history-delete-button { min-height: 38px; padding: 8px 12px; font-size: .82rem; }
+.delete-button { border-color: #e4c2c0; color: #a52d28; }
+.delete-button:hover:not(:disabled) { background: #fff3f2; }
+.delete-button:disabled { opacity: .58; cursor: wait; }
+.delete-success-message { margin: 0 0 14px; padding: 11px 13px; border-radius: 10px; background: #eff8f2; color: #126445; font-weight: 650; line-height: 1.45; }
+.delete-dialog-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 18px; background: #10251dcc; }
+.delete-dialog { width: min(100%, 480px); padding: 22px; border: 1px solid #e0e8e2; border-radius: 18px; background: #fff; box-shadow: 0 24px 80px #10251d55; }
+.delete-dialog h2 { margin: 0 0 10px; font-size: 1.25rem; }
+.delete-dialog p { color: #53675f; line-height: 1.55; }
+.delete-dialog-reference { padding: 10px 12px; border-radius: 10px; background: #f2f7f3; overflow-wrap: anywhere; }
+.delete-dialog-reference code { color: #145e47; font-weight: 800; }
+.delete-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+.detail-delete-button { margin-top: 14px; }
 .local-status { display: inline-flex; padding: 5px 9px; border-radius: 999px; background: #eff8f2; color: #176347; font-size: .76rem; font-weight: 750; }
 .history-description { margin: 12px 0 4px; color: #19332c; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .history-created { margin: 0 0 12px; color: #6e7e77; font-size: .82rem; }
@@ -76,6 +89,7 @@ textarea::placeholder, input::placeholder { color: #829189; }
 .history-details dd { min-width: 0; margin: 0; color: #19332c; overflow-wrap: anywhere; }
 .review-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 18px; }
 .review-actions .primary-button { margin-top: 0; }
+.review-actions .detail-delete-button { margin-top: 0; }
 .submission-notice { margin: 14px 0 0; padding: 12px 14px; border-radius: 10px; background: #f2f7f3; color: #53675f; font-size: .88rem; line-height: 1.5; }
 .reference-card { display: grid; gap: 7px; margin-top: 18px; padding: 16px; border: 1px solid #b8d7c6; border-radius: 12px; background: #eff8f2; }
 .reference-card span { color: #426358; font-size: .82rem; font-weight: 700; }

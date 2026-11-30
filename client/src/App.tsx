@@ -27,9 +27,13 @@ import {
   saveComplaintDraftSession
 } from "./complaintDraftSession.js";
 import ComplaintHistory from "./ComplaintHistory.js";
+import ComplaintDeleteButton from "./ComplaintDeleteButton.js";
+import ComplaintDeleteDialog from "./ComplaintDeleteDialog.js";
 import { historyCopy } from "./historyCopy.js";
 import { draftCopy } from "./draftCopy.js";
+import { deleteCopy } from "./deleteCopy.js";
 import { ComplaintApiError } from "./complaintApi.js";
+import { createComplaintDeleter } from "./complaintDeletion.js";
 import { createComplaintSubmission, submitAndRefreshHistory } from "./complaintSubmission.js";
 import { createComplaintEditor, updateAndRefreshHistory } from "./complaintEditing.js";
 import { authCopy } from "./authCopy.js";
@@ -123,9 +127,15 @@ function ComplaintApplication({ initialLanguage, onLanguageChange, onLogout, onS
   const [error, setError] = useState("");
   const [submissionError, setSubmissionError] = useState<"error" | "conflict" | "not-found" | null>(null);
   const [submissionPending, setSubmissionPending] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<ComplaintReport | null>(null);
+  const [deletePendingReferenceId, setDeletePendingReferenceId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState(false);
+  const [deleteNotice, setDeleteNotice] = useState(false);
   const submission = useMemo(() => createComplaintSubmission(), []);
   const editor = useMemo(() => createComplaintEditor(), []);
+  const deleter = useMemo(() => createComplaintDeleter(), []);
   const confirmationLock = useRef(false);
+  const deletionLock = useRef(false);
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>("idle");
   const [voiceProblem, setVoiceProblem] = useState<SpeechProblem | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -142,6 +152,7 @@ function ComplaintApplication({ initialLanguage, onLanguageChange, onLogout, onS
   const review = reviewCopy[language];
   const history = historyCopy[language];
   const draftText = draftCopy[language];
+  const deletionText = deleteCopy[language];
   const missing = useMemo(() => analyzed ? nextMissingField(category, location) : null, [analyzed, category, location]);
 
   useEffect(() => { saveComplaintDraftSession(flow); }, [flow]);
@@ -316,8 +327,52 @@ function ComplaintApplication({ initialLanguage, onLanguageChange, onLogout, onS
     if (submissionPending) return;
     setError("");
     setSubmissionError(null);
+    setDeleteNotice(false);
     dispatch({ type: "edit-existing", report });
     requestAnimationFrame(() => document.getElementById("complaint-form")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
+
+  function requestComplaintDeletion(report: ComplaintReport) {
+    if (submissionPending || deletionLock.current) return;
+    setDeleteTarget(report);
+    setDeleteError(false);
+    setDeleteNotice(false);
+  }
+
+  function cancelComplaintDeletion() {
+    if (deletionLock.current) return;
+    setDeleteTarget(null);
+    setDeleteError(false);
+  }
+
+  async function confirmComplaintDeletion() {
+    const target = deleteTarget;
+    if (!target || deletionLock.current) return;
+    deletionLock.current = true;
+    setDeletePendingReferenceId(target.referenceId);
+    setDeleteError(false);
+    try {
+      const deletingCurrentReport = flow.report?.referenceId === target.referenceId;
+      await deleter.deleteAndRefresh(target.referenceId, refreshHistory, () => {
+        if (!deletingCurrentReport) return;
+        clearComplaintDraftSession();
+        submission.reset();
+        dispatch({ type: "start-new" });
+        requestAnimationFrame(() => document.getElementById("complaint-history")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+      });
+      setDeleteTarget(null);
+      setDeleteNotice(true);
+    } catch (cause) {
+      if (cause instanceof ComplaintApiError && cause.code === "unauthorized") {
+        setDeleteTarget(null);
+        onSessionExpired();
+        return;
+      }
+      setDeleteError(true);
+    } finally {
+      deletionLock.current = false;
+      setDeletePendingReferenceId(null);
+    }
   }
 
   function discardDraft() {
@@ -392,6 +447,7 @@ function ComplaintApplication({ initialLanguage, onLanguageChange, onLogout, onS
           <button className="primary-button" type="button" onClick={validate}>{t.next}<span aria-hidden="true">→</span></button>
         </div>}
         {(originalComplaint.trim() || analyzed || flow.report !== null) && <button className="secondary-button draft-discard-button" type="button" onClick={discardDraft} disabled={submissionPending}>{draftText.discard}</button>}
+        {flow.report && <ComplaintDeleteButton report={flow.report} label={deletionText.button} loadingLabel={deletionText.loading} busy={deletePendingReferenceId === flow.report.referenceId} disabled={submissionPending || deletePendingReferenceId !== null} onDelete={requestComplaintDeletion} className="detail-delete-button" />}
         </>}
 
         {stage !== "details" && <div className="review-panel">
@@ -410,6 +466,7 @@ function ComplaintApplication({ initialLanguage, onLanguageChange, onLogout, onS
             <button className="secondary-button" type="button" disabled={submissionPending} onClick={() => { dispatch({ type: "back-to-edit" }); setError(""); setSubmissionError(null); }}>{review.edit}</button>
             {stage === "review" && <button className="primary-button" type="button" onClick={() => { void confirmComplaint(); }} disabled={submissionPending}>{submissionPending ? submissionCopy[language].pending : review.confirm}<span aria-hidden="true">→</span></button>}
             {stage === "review" && <button className="secondary-button" type="button" onClick={discardDraft} disabled={submissionPending}>{draftText.discard}</button>}
+            {stage === "review" && flow.report && <ComplaintDeleteButton report={flow.report} label={deletionText.button} loadingLabel={deletionText.loading} busy={deletePendingReferenceId === flow.report.referenceId} disabled={submissionPending || deletePendingReferenceId !== null} onDelete={requestComplaintDeletion} className="detail-delete-button" />}
             {stage === "confirmed" && <button className="primary-button" type="button" onClick={() => { clearComplaintDraftSession(); submission.reset(); dispatch({ type: "start-new" }); setError(""); setSubmissionError(null); }}>{history.anotherIssue}</button>}
           </div>
           {stage === "review" && <p className="submission-notice">{flow.report ? submissionCopy[language].editNotice : submissionCopy[language].notice}</p>}
@@ -425,7 +482,10 @@ function ComplaintApplication({ initialLanguage, onLanguageChange, onLogout, onS
         loadState={historyState.status}
         onRetry={() => { void refreshHistory(); }}
         onEdit={editHistoryReport}
-        editDisabled={submissionPending}
+        onDelete={requestComplaintDeletion}
+        deletePendingReferenceId={deletePendingReferenceId}
+        deleteNotice={deleteNotice}
+        editDisabled={submissionPending || deletePendingReferenceId !== null}
         language={language}
         labels={{ category: t.category, location: t.location, urgency: t.urgency }}
         categories={t.categories}
@@ -436,6 +496,14 @@ function ComplaintApplication({ initialLanguage, onLanguageChange, onLogout, onS
         <span className={`status-dot ${health}`} aria-hidden="true" />
         {health === "checking" ? t.connecting : health === "ok" ? `${t.health}: ${t.online}` : `${t.health}: ${t.unavailable}`}
       </footer>
+      <ComplaintDeleteDialog
+        report={deleteTarget}
+        copy={deletionText}
+        busy={deletePendingReferenceId !== null}
+        error={deleteError}
+        onCancel={cancelComplaintDeletion}
+        onConfirm={() => { void confirmComplaintDeletion(); }}
+      />
     </main>
   );
 }
