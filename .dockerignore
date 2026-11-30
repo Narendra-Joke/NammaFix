@@ -3,5 +3,11 @@ node_modules
 **/dist
 .git
 .env
+.env.*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+secrets/
 data
 npm-debug.log*

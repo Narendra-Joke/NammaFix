@@ -1,13 +1,15 @@
 services:
   postgres:
-    image: postgres:16
+    image: postgres:16-bookworm
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-nammafix}
       POSTGRES_USER: ${POSTGRES_USER:-nammafix}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nammafix_local_only}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    # Loopback-only mapping keeps the existing local npm development workflow
+    # available without exposing PostgreSQL on the server's public interfaces.
     ports:
-      - "${POSTGRES_PORT:-5433}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - nammafix-postgres-data:/var/lib/postgresql/data
       - ./server/src/db/migrations/001_create_complaints.sql:/docker-entrypoint-initdb.d/001_create_complaints.sql:ro
@@ -17,6 +19,74 @@ services:
       timeout: 3s
       retries: 10
       start_period: 10s
+
+  migrate:
+    image: postgres:16-bookworm
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-nammafix}
+      POSTGRES_USER: ${POSTGRES_USER:-nammafix}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - ./server/src/db/migrations/001_create_complaints.sql:/migrations/001_create_complaints.sql:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - >-
+        PGPASSWORD="$${POSTGRES_PASSWORD}" psql
+        --host=postgres
+        --username="$${POSTGRES_USER}"
+        --dbname="$${POSTGRES_DB}"
+        --set=ON_ERROR_STOP=1
+        --file=/migrations/001_create_complaints.sql
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: development
+      PORT: "3001"
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB:-nammafix}
+      PGUSER: ${POSTGRES_USER:-nammafix}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGCONNECT_TIMEOUT_MS: ${PGCONNECT_TIMEOUT_MS:-5000}
+      DEMO_USERNAME: ${DEMO_USERNAME:-}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    expose:
+      - "3001"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3001/api/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "0.0.0.0:${APP_PORT:-3000}:80"
 
 volumes:
   nammafix-postgres-data:

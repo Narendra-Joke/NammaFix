@@ -26,18 +26,18 @@ Run TypeScript checks with `npm run typecheck`. Build all workspaces with `npm r
 
 ## PostgreSQL development service
 
-Start PostgreSQL with Docker Compose. This starts only the database; it does not containerize or alter the frontend or API:
+Start PostgreSQL for the existing host-based development workflow:
 
 ```sh
 docker compose up -d postgres
 docker compose ps
 ```
 
-Compose publishes PostgreSQL on host port 5433 (container port 5432) and persists its data in the `nammafix-postgres-data` named volume. A fresh volume initializes the `complaints` table from `server/src/db/migrations/001_create_complaints.sql`. To use custom local credentials, copy `.env.example` to `.env` and set the matching `POSTGRES_*` and `PG*` values. The server reads this optional root `.env` with Node's built-in environment-file support; no dotenv package is needed. The default credentials in Compose are for local development only.
+PostgreSQL persists data in the `nammafix-postgres-data` named volume. Its host port is bound to loopback only at port 5433 for local development; it is not exposed on public interfaces. For a fresh checkout, copy `.env.example` to `.env` and replace every `CHANGE_ME` value before starting Compose. Keep `POSTGRES_PASSWORD` and `PGPASSWORD` equal. The server reads the root `.env` with Node's built-in environment-file support; no dotenv package is needed.
 
 If another local process already occupies host port 5433, set `POSTGRES_PORT` and `PGPORT` to the same free host port in `.env`. A backend running inside a future Compose service should instead use `PGHOST=postgres` and `PGPORT=5432`.
 
-The server uses these defaults if no `.env` is present: host `localhost`, port `5433`, database/user `nammafix`, and password `nammafix_local_only`. When `PGHOST=postgres` is set, the default port is the container-internal 5432. Its PostgreSQL pool connects lazily; the existing health endpoint remains available if PostgreSQL is stopped.
+For host-based development, use `PGHOST=localhost` and `PGPORT=5433`. The containerized backend uses `PGHOST=postgres` and `PGPORT=5432` on the private Compose network. Its PostgreSQL pool connects lazily; the health endpoint remains available if PostgreSQL is stopped.
 
 Start the existing application separately:
 
@@ -48,18 +48,39 @@ npm run dev
 
 The frontend is available at <http://localhost:3000>. The database health endpoint is <http://localhost:3000/api/health/db> through Vite's proxy, or <http://localhost:3001/api/health/db> when calling Express directly. A ready database returns HTTP 200; an unavailable database returns HTTP 503 without connection details. Stop PostgreSQL with `docker compose down`; use `docker compose down -v` only if you intend to delete the persisted database volume.
 
-## IBM LinuxONE
+## Docker deployment on IBM LinuxONE
 
-Build and run on the LinuxONE host using its native `s390x` architecture:
+The Compose deployment builds the Node workspaces in a multi-stage Dockerfile, serves the Vite SPA from Nginx, proxies `/api` to Express, and stores PostgreSQL data in the named `nammafix-postgres-data` volume. PostgreSQL has no public host port. A one-shot migration service applies the existing idempotent SQL migration before Express starts, including when the named database volume already exists.
+
+On the Ubuntu 24.04 IBM LinuxONE Community Cloud instance, verify the host architecture and install/use Docker Engine with the Compose plugin. Do not set `platform: linux/amd64`; Compose selects native `s390x` variants:
 
 ```sh
+uname -m
 docker info --format '{{.Architecture}}'
-docker compose up -d postgres
+if [ ! -f .env ]; then cp .env.example .env; fi
+# Edit .env and replace all CHANGE_ME values with private values.
+docker compose build --pull
+docker compose up -d
 docker compose ps
-curl -i http://localhost:3000/api/health/db
 ```
 
-The PostgreSQL service uses the official multi-architecture image and does not pin a platform. The application itself remains run with the existing Node/npm commands in this task.
+The Node 22 Debian Trixie image, Nginx stable image and PostgreSQL 16 Bookworm image publish `linux/s390x` variants. Verify the active deployment through Nginx:
+
+```sh
+curl -i http://localhost:3000/api/health
+curl -i http://localhost:3000/api/health/db
+docker compose logs -f frontend backend migrate postgres
+```
+
+Use `APP_PORT` in `.env` to select a different public HTTP port. Stop services while preserving database data with:
+
+```sh
+docker compose down
+```
+
+The Compose backend deliberately runs with `NODE_ENV=development` so its existing HttpOnly session cookie works over the hackathon's temporary plain HTTP endpoint. In this mode the cookie omits `Secure`. This is not suitable for production or for deployment over an untrusted network; production requires HTTPS and the production cookie setting.
+
+The migration runner currently applies the existing initial `001_create_complaints.sql`, which is idempotent for creating the current table and index. It is not a general version-tracking migration framework for future schema changes.
 
 ## Demo authentication
 
