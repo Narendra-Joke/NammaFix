@@ -12,3 +12,5 @@ id_rsa*
 id_ed25519*
 secrets/
 npm-debug.log*
+.DS_Store
+Thumbs.db
